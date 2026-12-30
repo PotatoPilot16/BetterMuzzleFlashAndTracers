@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Better Muzzle Flash &amp; Tracers: muzzle flashes cast shadows, tracers give light. Client mod for SPT 5.0. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>BetterMuzzleFlashAndTracers</AssemblyName>
+    <RootNamespace>DynamicLights</RootNamespace>
+    <Version>1.0.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Authors>PotatoPilot16</Authors>
+    <Product>Better Muzzle Flash &amp; Tracers</Product>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <DebugType>none</DebugType>
+    <PathMap>$(MSBuildThisFileDirectory)=/BetterMuzzleFlashAndTracers/</PathMap>
+    <Deterministic>true</Deterministic>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <NoWarn>$(NoWarn);MSB3277;CS1701;CS1702</NoWarn>
+    <!-- Better Muzzle Flash &amp; Tracers: muzzle flashes cast shadows, tracers give light. Client mod for SPT 5.0. -->
+    <!-- Your SPT folder, with a slash at the end: dotnet build -c Release -p:GameDir="C:/SPT/" (see README.md), or the environment variable Spt50 -->
+    <GameDir Condition="'$(GameDir)' == ''">$(Spt50)</GameDir>
+    <Core>$(GameDir)BepInEx\core\</Core>
+    <DeployDir Condition="'$(DeployDir)' == ''">$(GameDir)BepInEx\plugins\BetterMuzzleFlashAndTracers\</DeployDir>
+  </PropertyGroup>
+
+  <!-- The project for SPT 4.1 is in its own folder and takes the code from here. -->
+  <ItemGroup><Compile Remove="SPT-4.1\**" /></ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="$(Core)BepInEx.Core.dll;$(Core)BepInEx.Unity.Common.dll;$(Core)BepInEx.Unity.IL2CPP.dll;$(Core)0Harmony.dll;$(Core)SemanticVersioning.dll;$(Core)Il2CppInterop.Common.dll;$(Core)Il2CppInterop.Runtime.dll" Private="false" />
+    <Reference Include="$(GameDir)BepInEx\interop\*.dll" Exclude="$(GameDir)BepInEx\interop\__Generated.dll" Private="false" />
+  </ItemGroup>
+
+  <Target Name="DeployToGame" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(DeployDir)" />
+    <Message Importance="high" Text="Deployed $(TargetFileName) -> $(DeployDir)" />
+  </Target>
+</Project>

@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Better Muzzle Flash &amp; Tracers for SPT 4.1.6 and 4.1.7: the same code as for SPT 5.0, one folder up. What differs is behind "#if SPT41". -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);SPT41</DefineConstants>
+    <AssemblyName>BetterMuzzleFlashAndTracers</AssemblyName>
+    <RootNamespace>DynamicLights</RootNamespace>
+    <Version>1.0.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Authors>PotatoPilot16</Authors>
+    <Product>Better Muzzle Flash &amp; Tracers</Product>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <DebugType>none</DebugType>
+    <PathMap>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))=/BetterMuzzleFlashAndTracers/</PathMap>
+    <Deterministic>true</Deterministic>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <NoWarn>$(NoWarn);MSB3277;CS1701;CS1702</NoWarn>
+    <!-- Your SPT folder, with a slash at the end: dotnet build SPT-4.1 -c Release -p:GameDir="C:/SPT/" (see README.md), or the environment variable Spt41 -->
+    <GameDir Condition="'$(GameDir)' == ''">$(Spt41)</GameDir>
+    <Managed>$(GameDir)EscapeFromTarkov_Data\Managed\</Managed>
+    <DeployDir Condition="'$(DeployDir)' == ''">$(GameDir)BepInEx\plugins\BetterMuzzleFlashAndTracers\</DeployDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\*.cs" />
+    <Reference Include="$(GameDir)BepInEx\core\BepInEx.dll;$(GameDir)BepInEx\core\0Harmony.dll" Private="false" />
+    <Reference Include="$(Managed)Assembly-CSharp.dll;$(Managed)Assembly-CSharp-firstpass.dll;$(Managed)ItemComponent.Types.dll;$(Managed)Comfort.dll;$(Managed)Comfort.Unity.dll;$(Managed)UnityEngine.dll;$(Managed)UnityEngine.CoreModule.dll;$(Managed)UnityEngine.IMGUIModule.dll;$(Managed)UnityEngine.TextRenderingModule.dll;$(Managed)UnityEngine.InputLegacyModule.dll;$(Managed)UnityEngine.PhysicsModule.dll;$(Managed)UnityEngine.ParticleSystemModule.dll" Private="false" />
+  </ItemGroup>
+
+  <Target Name="DeployToGame" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(DeployDir)" />
+    <Message Importance="high" Text="Deployed $(TargetFileName) -> $(DeployDir)" />
+  </Target>
+</Project>
