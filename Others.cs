@@ -9,7 +9,9 @@ namespace DynamicLights
     {
         private static bool? _trace;
 
-        /// <summary>TraceSix by matsix, ray tracing for the whole picture. Asked in a raid, when all mods are loaded.</summary>
+        /// <summary>
+        /// TraceSix by matsix, ray tracing for the whole picture. Asked in a raid, when all mods are loaded.
+        /// </summary>
         internal static bool TraceSix
         {
             get
@@ -21,8 +23,12 @@ namespace DynamicLights
 #else
                     _trace = IL2CPPChainloader.Instance.Plugins.ContainsKey("com.matsix.tracesix");
 #endif
-                    if (_trace.Value) Plugin.Log.LogInfo("TraceSix found: the shadow distance is left to it");
+                    if (_trace.Value)
+                    {
+                        Plugin.Log.LogInfo("TraceSix found: the shadow distance is left to it");
+                    }
                 }
+
                 return _trace.Value;
             }
         }

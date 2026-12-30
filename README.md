@@ -66,6 +66,33 @@ dotnet build SPT-4.1 -c Release -p:GameDir="C:/SPT/" -p:DeployDir="out/"
 
 Replace `C:/SPT/` with your SPT folder and keep the slash at the end. `BetterMuzzleFlashAndTracers.dll` is then in the folder `out`, for 4.1 in `SPT-4.1/out`. Without `DeployDir` it is copied into the game.
 
+## How the code is organised
+
+The zips on the release page are built from exactly this code. Nothing is minified or obfuscated.
+
+| File | What it does |
+|---|---|
+| `Plugin.cs` | Start of the mod, settings of the muzzle flashes, what runs every frame |
+| `Visuals.cs` | Settings of the tracers and hits, and which methods of the game they are attached to |
+| `Menu.cs` | Order of the settings in the F12 menu, and which are advanced |
+| `Notice.cs` | The short line of text on the screen when you press a key you set |
+| `Game.cs` | The few places where SPT 4.1 and 5.0 need different code |
+| `MuzzleGlow.cs` | The light of muzzle flashes |
+| `Reach.cs` | Shadows for shots further away than the game draws them |
+| `TracerGlow.cs` | The light of tracers, and drawing them |
+| `TracerShape.cs` | The shape of a tracer: only math |
+| `TracerSame.cs` | Same size and brightness for every caliber: only math |
+| `TracerKind.cs` | Which kind of round a tracer is |
+| `Shadows.cs` | Shadows in the light of tracers |
+| `TracerHit.cs` | A tracer hits something: flash, sparks and light |
+| `HitShape.cs` | What such a hit looks like over time: only math |
+| `GameSparks.cs` | The game's own sparks, in the color of the tracer |
+| `MetalLight.cs` | The white flash of the game on metal |
+| `Others.cs` | Checks whether TraceSix is installed |
+| `Walls.cs`, `Bodies.cs`, `LampShare.cs` | Only with TraceSix and its ray tracing: walls and people stop the light |
+
+Methods that the mod attaches to the game have parameters such as `__instance` and `__0`. Harmony, the library that attaches them, requires these names.
+
 ## License
 
 MIT, see LICENSE.txt.

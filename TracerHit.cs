@@ -13,94 +13,414 @@ using UnityEngine;
 
 namespace DynamicLights
 {
-    /// <summary>A tracer round hits the ground or a thing: a flash, sparks and light in its color, see HitShape. In addition to what the game shows, which stays as it is.</summary>
+    /// <summary>
+    /// A tracer round hits the ground or a thing: a flash, sparks and light in its color, see HitShape. In
+    /// addition to what the game shows, which stays as it is.
+    /// </summary>
     internal static class TracerHit
     {
-        private struct Now { public HitShape.Hit Hit; public float Since, Far; public Vector3 At, Normal; public Color Color; public float Strength; public bool Game, Metal; }
+        private struct ActiveHit
+        {
+            public HitShape.Hit Shape;
+            public float StartTime;
+            public float DistanceSquared;
+            public Vector3 Position;
+            public Vector3 Normal;
+            public Color Color;
+            public float Strength;
+            public bool GameSparks;
+            public bool OnMetal;
+        }
 
-        private const string Name = "Dynamic tracer hit"; internal const string Root = Name;
-        private static readonly List<Now> All = new List<Now>(); private static readonly List<(Vector3 At, Vector3 Normal, float Since, bool Bright)> Steel = new List<(Vector3, Vector3, float, bool)>(); private static readonly List<(Vector3 At, Vector3 Normal, float Since, Color Color)> Glows = new List<(Vector3, Vector3, float, Color)>(); private static readonly Color SparkColor = new Color(1f, .68f, .36f); private static readonly Color SteelColor = new Color(1f, .83f, .45f); /* the color of the game's own light there */ private static readonly List<TracerShape.Layer> Layers = new List<TracerShape.Layer>(); private static readonly List<(Light Near, Light Out)> Pool = new List<(Light, Light)>();
-        private static GameObject _root; private static Mesh _mesh; private static MeshRenderer _picture; private static TracersLight _game; private static float _search; private static int _lit, _errors, _said; private static bool _drawn;
-        private static System.Numerics.Vector3[] _at = Array.Empty<System.Numerics.Vector3>(); private static System.Numerics.Vector2[] _uv; private static System.Numerics.Vector4[] _color; private static int[] _tri;
-        private static readonly Comparison<Now> Nearest = (a, b) => a.Far.CompareTo(b.Far);
+        private const string ObjectName = "Dynamic tracer hit";
+        internal const string RootName = ObjectName;
+        private static readonly List<ActiveHit> ActiveHits = new List<ActiveHit>();
+        private static readonly List<(Vector3 Position, Vector3 Normal, float Since, bool Bright)> SteelFlashes =
+            new List<(Vector3, Vector3, float, bool)>();
+        private static readonly List<(Vector3 Position, Vector3 Normal, float Since, Color Color)> Glows =
+            new List<(Vector3, Vector3, float, Color)>();
+        private static readonly Color SparkColor = new Color(1f, .68f, .36f);
 
-        private static bool Struck => _errors < 5 && Plugin.On.Value && Visuals.SteelOn.Value && Visuals.SteelChance.Value > 0f;
-        private static bool Wanted => _errors < 5 && Plugin.On.Value && Visuals.On.Value && Visuals.Hits.Value;
+        // the color of the game's own light there
+        private static readonly Color SteelColor = new Color(1f, .83f, .45f);
+        private static readonly List<TracerShape.Layer> Layers = new List<TracerShape.Layer>();
+        private static readonly List<(Light Near, Light Out)> Pool = new List<(Light, Light)>();
+        private static GameObject _root;
+        private static Mesh _mesh;
+        private static MeshRenderer _meshRenderer;
+        private static TracersLight _game;
+        private static float _nextSearch;
+        private static int _litCount;
+        private static int _errors;
+        private static int _loggedHits;
+        private static bool _drawn;
+        private static System.Numerics.Vector3[] _positions = Array.Empty<System.Numerics.Vector3>();
+        private static System.Numerics.Vector2[] _textureCoordinates;
+        private static System.Numerics.Vector4[] _colors;
+        private static int[] _triangles;
+
+        private static readonly Comparison<ActiveHit> ByDistance = (first, second) =>
+            first.DistanceSquared.CompareTo(second.DistanceSquared);
+        private static bool SteelWanted => _errors < 5 && Plugin.On.Value && Visuals.SteelFlash.Value
+            && Visuals.SteelChance.Value > 0f;
+        private static bool HitsWanted => _errors < 5 && Plugin.On.Value && Visuals.On.Value
+            && Visuals.SparksOnHit.Value;
 
         // ---------------------------------------------------------------- hits
 
-        /// <summary>After EffectsCommutator.PlayHitEffect, the game's own flash, dust and sound for a bullet that lands. People do not spark.</summary>
-        public static void Landed(Shot __0, PlayerHitInfo __1, bool __runOriginal)
+        /// <summary>
+        /// After EffectsCommutator.PlayHitEffect, the game's own flash, dust and sound for a bullet that lands.
+        /// People do not spark.
+        /// </summary>
+        public static void AfterBulletHit(Shot __0, PlayerHitInfo __1, bool __runOriginal)
         {
-            if (!__runOriginal || !Wanted && !Struck && !MetalLight.Replaced || __0 == null || __1 != null) return;
+            if (!__runOriginal || !HitsWanted && !SteelWanted && !MetalLight.Replaced || __0 == null || __1 != null)
+            {
+                return;
+            }
+
             try
             {
-                var from = __0.Parent; // set: it bounced off something or went through it before, and still burns. Not for the splinters of a bullet that broke up.
-                if (!__0.IsForwardHit || from != null && from.BulletState == Shot.EBulletState.FragmentationHit) return; var on = __0.HittedBallisticCollider; if (on == null) return;
-                if (!Tracer(__0, on, from)) Strike(__0.HitPoint, __0.HitNormal, (int)on.TypeOfMaterial);
+                // set: it bounced off something or went through it before, and still burns. Not for the
+                // splinters of a bullet that broke up.
+                var parentShot = __0.Parent;
+
+                if (!__0.IsForwardHit || parentShot != null
+                    && parentShot.BulletState == Shot.EBulletState.FragmentationHit)
+                {
+                    return;
+                }
+
+                var collider = __0.HittedBallisticCollider;
+
+                if (collider == null)
+                {
+                    return;
+                }
+
+                if (!TryAddTracerHit(__0, collider, parentShot))
+                {
+                    Strike(__0.HitPoint, __0.HitNormal, (int)collider.TypeOfMaterial);
+                }
             }
-            catch (Exception e) { Failed(e); }
+            catch (Exception error)
+            {
+                Failed(error);
+            }
         }
 
         /// <summary>False: no tracer, or one that just hits this time.</summary>
-        private static bool Tracer(Shot __0, BallisticCollider on, Shot from)
+        private static bool TryAddTracerHit(Shot __0, BallisticCollider collider, Shot parentShot)
         {
-                if (!Wanted || HitShape.Luck(N(__0.HitPoint)) * 100f >= Visuals.HitChance.Value) return false; var round = __0.Ammo?.TryCast<Ammo>(); if (round == null || !round.Tracer) return false;
-                var game = Game(); if (game != null && __0.GetTimeSinceShot > game._maxFlyingTime) return false; // burnt out
-                var state = __0.BulletState; string caliber = round.Template?.TryCast<AmmoTemplate>()?.Caliber;
-                if (_said < 5) { _said++; Plugin.Log.LogDebug($"Tracer hit: {caliber} on {on.TypeOfMaterial}, {state}{(from == null ? "" : ", after a " + from.BulletState)}, {__0.VelocityMagnitude:0} m/s"); }
-                Add(__0.HitPoint, __0.HitNormal, __0.Direction, caliber, TaxonomyColorExtension.ToColor(round.TracerColor), on.TypeOfMaterial, state == Shot.EBulletState.StopHit || state == Shot.EBulletState.FragmentationHit, state == Shot.EBulletState.StopHit && HitShape.Luck(N(__0.HitPoint) + new System.Numerics.Vector3(7f, 3f, 11f)) * 100f < Visuals.BurnShare.Value); return true;
+            if (!HitsWanted || HitShape.ChanceAt(ToNumerics(__0.HitPoint)) * 100f >= Visuals.HitChance.Value)
+            {
+                return false;
+            }
+
+            var round = __0.Ammo?.TryCast<Ammo>();
+
+            if (round == null || !round.Tracer)
+            {
+                return false;
+            }
+
+            var game = FindTracersLight();
+
+            if (game != null && __0.GetTimeSinceShot > game._maxFlyingTime)
+            {
+                // burnt out
+                return false;
+            }
+
+            var state = __0.BulletState;
+            string caliber = round.Template?.TryCast<AmmoTemplate>()?.Caliber;
+
+            if (_loggedHits < 5)
+            {
+                _loggedHits++;
+                string before = parentShot == null ? "" : ", after a " + parentShot.BulletState;
+                Plugin.Log.LogDebug(
+                    $"Tracer hit: {caliber} on {collider.TypeOfMaterial}, "
+                    + $"{state}{before}, {__0.VelocityMagnitude:0} m/s");
+            }
+
+            AddHit(__0.HitPoint, __0.HitNormal, __0.Direction, caliber,
+                TaxonomyColorExtension.ToColor(round.TracerColor), collider.TypeOfMaterial,
+                state == Shot.EBulletState.StopHit || state == Shot.EBulletState.FragmentationHit,
+                state == Shot.EBulletState.StopHit && HitShape.ChanceAt(ToNumerics(__0.HitPoint)
+                + new System.Numerics.Vector3(7f, 3f, 11f)) * 100f < Visuals.BurnShare.Value);
+            return true;
         }
 
-        /// <summary>Any bullet on steel: a short, weak light in place of the one of the game, see MetalLight, and now and then a brighter one. The sparks there are those of the game. material: number of the game's MaterialType. Found by name by other mods, so keep it.</summary>
-        public static void Strike(Vector3 at, Vector3 normal, int material)
+        /// <summary>
+        /// Any bullet on steel: a short, weak light in place of the one of the game, see MetalLight, and now and
+        /// then a brighter one. The sparks there are those of the game. material: number of the game's
+        /// MaterialType. Found by name by other mods, so keep it.
+        /// </summary>
+        public static void Strike(Vector3 position, Vector3 normal, int material)
         {
-            if (!Struck && !MetalLight.Replaced || normal.sqrMagnitude < .5f || !MetalLight.Is((MaterialType)material)) return; bool bright = Struck && HitShape.Luck(N(at) + new System.Numerics.Vector3(3f, 13f, 1f)) * 100f < Visuals.SteelChance.Value; if (!bright && !MetalLight.Replaced) return;
-            var camera = Camera.main; if (camera == null || (camera.transform.position - at).sqrMagnitude > Visuals.Within.Value * Visuals.Within.Value) return;
-            float now = Time.time; Glowing(at, normal, SparkColor); foreach (var one in Steel) if (now - one.Since < .03f && (one.At - at).sqrMagnitude < 1f) return; // the other pellets of the same shot
-            while (Steel.Count >= 7) Steel.RemoveAt(0); if (MetalLight.Replaced) Steel.Add((at, normal.normalized, now, false)); if (bright) Steel.Add((at, normal.normalized, now, true));
+            if (!SteelWanted && !MetalLight.Replaced || normal.sqrMagnitude < .5f
+                || !MetalLight.IsMetal((MaterialType)material))
+            {
+                return;
+            }
+
+            bool bright = SteelWanted && HitShape.ChanceAt(ToNumerics(position)
+                + new System.Numerics.Vector3(3f, 13f, 1f)) * 100f < Visuals.SteelChance.Value;
+
+            if (!bright && !MetalLight.Replaced)
+            {
+                return;
+            }
+
+            var camera = Camera.main;
+
+            if (camera == null || (camera.transform.position - position).sqrMagnitude > Visuals.LightRange.Value
+                * Visuals.LightRange.Value)
+            {
+                return;
+            }
+
+            float now = Time.time;
+            AddMetalGlow(position, normal, SparkColor);
+
+            foreach (var one in SteelFlashes)
+            {
+                if (now - one.Since < .03f && (one.Position - position).sqrMagnitude < 1f)
+                {
+                    // the other pellets of the same shot
+                    return;
+                }
+            }
+
+            while (SteelFlashes.Count >= 7)
+            {
+                SteelFlashes.RemoveAt(0);
+            }
+
+            if (MetalLight.Replaced)
+            {
+                SteelFlashes.Add((position, normal.normalized, now, false));
+            }
+
+            if (bright)
+            {
+                SteelFlashes.Add((position, normal.normalized, now, true));
+            }
         }
 
         /// <summary>A small glow where the white flash of the game was, see MetalLight.</summary>
-        private static void Glowing(Vector3 at, Vector3 normal, Color color)
+        private static void AddMetalGlow(Vector3 position, Vector3 normal, Color color)
         {
-            if (!MetalLight.Replaced || Visuals.SparkGlow.Value <= 0f) return; float now = Time.time; foreach (var one in Glows) if (now - one.Since < .03f && (one.At - at).sqrMagnitude < .02f) return; // pellets side by side would add up
-            while (Glows.Count >= 16) Glows.RemoveAt(0); Glows.Add((at, normal.normalized, now, color));
+            if (!MetalLight.Replaced || Visuals.MetalGlowPercent.Value <= 0f)
+            {
+                return;
+            }
+
+            float now = Time.time;
+
+            foreach (var one in Glows)
+            {
+                if (now - one.Since < .03f && (one.Position - position).sqrMagnitude < .02f)
+                {
+                    // pellets side by side would add up
+                    return;
+                }
+            }
+
+            while (Glows.Count >= 16)
+            {
+                Glows.RemoveAt(0);
+            }
+
+            Glows.Add((position, normal.normalized, now, color));
         }
 
-        /// <summary>For mods whose bullets are not those of the game. material: number of the game's MaterialType. Found by name, so keep it.</summary>
-        public static void Tell(Vector3 at, Vector3 normal, Vector3 way, string caliber, Color color, int material) { if (!Wanted || UnityEngine.Random.value * 100f >= Visuals.HitChance.Value) Strike(at, normal, material); else try { Add(at, normal, way, caliber, color, (MaterialType)material, true, UnityEngine.Random.value * 100f < Visuals.BurnShare.Value); } catch (Exception e) { Failed(e); } }
-
-        private static void Add(Vector3 at, Vector3 normal, Vector3 way, string caliber, Color c, MaterialType material, bool stuck, bool burns)
+        /// <summary>
+        /// For mods whose bullets are not those of the game. material: number of the game's MaterialType. Found
+        /// by name, so keep it.
+        /// </summary>
+        public static void Tell(Vector3 position, Vector3 normal, Vector3 direction, string caliber, Color color,
+            int material)
         {
-            var color = new System.Numerics.Vector3(c.r, c.g, c.b); if (!TracerSame.Fits(color) || TracerKind.Of(caliber) == TracerKind.Kind.Flare || normal.sqrMagnitude < .5f || way.sqrMagnitude < 1e-6f) return;
-            if (material == MaterialType.Body || material == MaterialType.BodyArmor || material == MaterialType.Helmet || material == MaterialType.HelmetRicochet || material == MaterialType.GlassVisor) return;
-            var camera = Camera.main; if (camera == null || (camera.transform.position - at).sqrMagnitude > Visuals.Within.Value * Visuals.Within.Value) return;
-            float now = Time.time; foreach (var one in All) if (now - one.Since < .02f && (one.At - at).sqrMagnitude < 1e-4f) return; // the same bullet twice
-            if (Visuals.Same.Value || Visuals.LikeTheGame) color = TracerSame.Color(color, Visuals.Glow.Value ? Visuals.Core.Value : 0f); float top = Mathf.Max(color.X, Mathf.Max(color.Y, color.Z));
-            var on = On(material); stuck &= on == HitShape.Ground.Hard || on == HitShape.Ground.Soft; normal = normal.normalized; way = way.normalized;
-            while (All.Count >= Visuals.HitsMost.Value) All.RemoveAt(0); // the oldest
-            var paint = new Color(color.X / top, color.Y / top, color.Z / top); if (MetalLight.Is(material)) Glowing(at, normal, paint); float burn = burns && stuck ? Visuals.BurnTime.Value * (.6f + .8f * HitShape.Luck(N(at) - new System.Numerics.Vector3(5f, 9f, 2f))) : 0f; bool game = false;
+            if (!HitsWanted || UnityEngine.Random.value * 100f >= Visuals.HitChance.Value)
+            {
+                Strike(position, normal, material);
+            }
+            else
+            {
+                try
+                {
+                    AddHit(position, normal, direction, caliber, color, (MaterialType)material, true,
+                        UnityEngine.Random.value * 100f < Visuals.BurnShare.Value);
+                }
+                catch (Exception error)
+                {
+                    Failed(error);
+                }
+            }
+        }
+
+        private static void AddHit(Vector3 position, Vector3 normal, Vector3 direction, string caliber, Color gameColor,
+            MaterialType material, bool stuck, bool burns)
+        {
+            var color = new System.Numerics.Vector3(gameColor.r, gameColor.g, gameColor.b);
+
+            if (!TracerSame.IsBulletColor(color) || TracerKind.KindOf(caliber) == TracerKind.Kind.Flare
+                || normal.sqrMagnitude < .5f || direction.sqrMagnitude < 1e-6f)
+            {
+                return;
+            }
+
+            if (material == MaterialType.Body || material == MaterialType.BodyArmor || material == MaterialType.Helmet
+                || material == MaterialType.HelmetRicochet || material == MaterialType.GlassVisor)
+            {
+                return;
+            }
+
+            var camera = Camera.main;
+
+            if (camera == null || (camera.transform.position - position).sqrMagnitude > Visuals.LightRange.Value
+                * Visuals.LightRange.Value)
+            {
+                return;
+            }
+
+            float now = Time.time;
+
+            foreach (ActiveHit one in ActiveHits)
+            {
+                if (now - one.StartTime < .02f && (one.Position - position).sqrMagnitude < 1e-4f)
+                {
+                    // the same bullet twice
+                    return;
+                }
+            }
+
+            if (Visuals.SameForAllCalibers.Value || Visuals.LikeTheGame)
+            {
+                color = TracerSame.EvenColor(color, Visuals.BrighterGlow.Value ? Visuals.CoreBrightness.Value : 0f);
+            }
+
+            float brightest = Mathf.Max(color.X, Mathf.Max(color.Y, color.Z));
+            var ground = GroundOf(material);
+            stuck &= ground == HitShape.Ground.Hard || ground == HitShape.Ground.Soft;
+            normal = normal.normalized;
+            direction = direction.normalized;
+
+            while (ActiveHits.Count >= Visuals.MostHits.Value)
+            {
+                // the oldest
+                ActiveHits.RemoveAt(0);
+            }
+
+            var tint = new Color(color.X / brightest, color.Y / brightest, color.Z / brightest);
+
+            if (MetalLight.IsMetal(material))
+            {
+                AddMetalGlow(position, normal, tint);
+            }
+
+            float burnTime = burns && stuck
+                ? Visuals.BurnTime.Value * (.6f + .8f * HitShape.ChanceAt(ToNumerics(position)
+                - new System.Numerics.Vector3(5f, 9f, 2f))) : 0f;
+            bool gameSparks = false;
+
             try
             {
-                game = GameSparks.Ready(); if (!game) { }
-                else if (burn > 0f) { float bright = Visuals.BurnBright.Value * .01f; GameSparks.Burn(at, normal, new Color(paint.r * bright, paint.g * bright, paint.b * bright), Mathf.RoundToInt(Visuals.Sparks.Value * Mathf.Clamp(burn, .5f, 6f) * 1.3f), burn); }
-                else GameSparks.Hit(at, normal, paint, HitShape.Many(Visuals.Sparks.Value, on), MetalLight.Is(material) ? 0f : Visuals.HitFlash.Value * .01f * 1.6f * (on == HitShape.Ground.Hard || on == HitShape.Ground.Soft ? 1f : .5f));
+                gameSparks = GameSparks.Ready();
+
+                if (gameSparks && burnTime > 0f)
+                {
+                    float brightness = Visuals.BurnBrightness.Value * .01f;
+                    var burnColor = new Color(tint.r * brightness, tint.g * brightness, tint.b * brightness);
+                    int burnSparks = Mathf.RoundToInt(
+                        Visuals.SparkCount.Value * Mathf.Clamp(burnTime, .5f, 6f) * 1.3f);
+                    GameSparks.Burn(position, normal, burnColor, burnSparks, burnTime);
+                }
+                else if (gameSparks)
+                {
+                    bool solidGround = ground == HitShape.Ground.Hard || ground == HitShape.Ground.Soft;
+                    float flash = Visuals.HitFlashBrightness.Value * .01f * 1.6f * (solidGround ? 1f : .5f);
+
+                    // metal has its own small glow
+                    if (MetalLight.IsMetal(material))
+                    {
+                        flash = 0f;
+                    }
+
+                    int hitSparks = HitShape.SparkCountOn(Visuals.SparkCount.Value, ground);
+                    GameSparks.Hit(position, normal, tint, hitSparks, flash);
+                }
             }
-            catch (Exception e) { game = false; GameSparks.Broken(e); }
-            if (game && burn <= 0f) stuck = false; // no glow on the ground afterwards, the game has none
-            All.Add(new Now { Since = now, At = at, Normal = normal, Game = game, Metal = MetalLight.Is(material), Color = paint, Strength = Visuals.Same.Value || Visuals.LikeTheGame ? TracerSame.Light(color) : 1f,
-                Hit = new HitShape.Hit { At = N(at), Normal = N(normal), Way = N(way), Color = new System.Numerics.Vector4(color, 1f), On = on, Stuck = stuck, Burn = burn } });
+            catch (Exception error)
+            {
+                gameSparks = false;
+                GameSparks.Broken(error);
+            }
+
+            if (gameSparks && burnTime <= 0f)
+            {
+                // no glow on the ground afterwards, the game has none
+                stuck = false;
+            }
+
+            bool evenLook = Visuals.SameForAllCalibers.Value || Visuals.LikeTheGame;
+            var shape = new HitShape.Hit
+            {
+                Position = ToNumerics(position),
+                Normal = ToNumerics(normal),
+                Direction = ToNumerics(direction),
+                Color = new System.Numerics.Vector4(color, 1f),
+                Ground = ground,
+                Stuck = stuck,
+                BurnTime = burnTime
+            };
+
+            ActiveHits.Add(new ActiveHit
+            {
+                StartTime = now,
+                Position = position,
+                Normal = normal,
+                GameSparks = gameSparks,
+                OnMetal = MetalLight.IsMetal(material),
+                Color = tint,
+                Strength = evenLook ? TracerSame.LightStrength(color) : 1f,
+                Shape = shape
+            });
         }
 
-        private static HitShape.Ground On(MaterialType m)
+        private static HitShape.Ground GroundOf(MaterialType material)
         {
-            switch (m)
+            switch (material)
             {
-                case MaterialType.Water: case MaterialType.WaterPuddle: case MaterialType.Swamp: return HitShape.Ground.Water;
-                case MaterialType.Cardboard: case MaterialType.Chainfence: case MaterialType.Fabric: case MaterialType.GarbagePaper: case MaterialType.Glass: case MaterialType.GlassShattered: case MaterialType.GrassHigh: return HitShape.Ground.Thin;
-                case MaterialType.Asphalt: case MaterialType.Concrete: case MaterialType.GarbageMetal: case MaterialType.Grate: case MaterialType.Gravel: case MaterialType.MetalThin: case MaterialType.MetalThick: case MaterialType.MetalNoDecal: case MaterialType.Pebbles: case MaterialType.Stone: case MaterialType.Tile: case MaterialType.GenericHard: return HitShape.Ground.Hard;
-                default: return HitShape.Ground.Soft;
+                case MaterialType.Water:
+                case MaterialType.WaterPuddle:
+                case MaterialType.Swamp:
+                    return HitShape.Ground.Water;
+                case MaterialType.Cardboard:
+                case MaterialType.Chainfence:
+                case MaterialType.Fabric:
+                case MaterialType.GarbagePaper:
+                case MaterialType.Glass:
+                case MaterialType.GlassShattered:
+                case MaterialType.GrassHigh:
+                    return HitShape.Ground.Thin;
+                case MaterialType.Asphalt:
+                case MaterialType.Concrete:
+                case MaterialType.GarbageMetal:
+                case MaterialType.Grate:
+                case MaterialType.Gravel:
+                case MaterialType.MetalThin:
+                case MaterialType.MetalThick:
+                case MaterialType.MetalNoDecal:
+                case MaterialType.Pebbles:
+                case MaterialType.Stone:
+                case MaterialType.Tile:
+                case MaterialType.GenericHard:
+                    return HitShape.Ground.Hard;
+                default:
+                    return HitShape.Ground.Soft;
             }
         }
 
@@ -109,82 +429,439 @@ namespace DynamicLights
         /// <summary>Every frame, after everything has moved.</summary>
         internal static void Tick()
         {
-            if (All.Count == 0 && Steel.Count == 0 && Glows.Count == 0) { if (_drawn || _lit > 0) Clear(); return; }
-            if (!Wanted) All.Clear(); if (!Struck && !MetalLight.Replaced) Steel.Clear(); if (!MetalLight.Replaced) Glows.Clear(); if (All.Count == 0 && Steel.Count == 0 && Glows.Count == 0) { Clear(); return; }
+            if (ActiveHits.Count == 0 && SteelFlashes.Count == 0 && Glows.Count == 0)
+            {
+                if (_drawn || _litCount > 0)
+                {
+                    Clear();
+                }
+
+                return;
+            }
+
+            if (!HitsWanted)
+            {
+                ActiveHits.Clear();
+            }
+
+            if (!SteelWanted && !MetalLight.Replaced)
+            {
+                SteelFlashes.Clear();
+            }
+
+            if (!MetalLight.Replaced)
+            {
+                Glows.Clear();
+            }
+
+            if (ActiveHits.Count == 0 && SteelFlashes.Count == 0 && Glows.Count == 0)
+            {
+                Clear();
+                return;
+            }
+
             try
             {
-                var camera = Camera.main; var game = Game(); if (camera == null) { All.Clear(); Steel.Clear(); Glows.Clear(); Clear(); return; } if (game == null) All.Clear();
-                float now = Time.time, glow = 1.5f, dim = MetalLight.Share(Visuals.Metal.Value), core = Visuals.Core.Value; var eye = camera.transform.position; Layers.Clear();
-                for (int i = All.Count - 1; i >= 0; i--)
+                var camera = Camera.main;
+                var game = FindTracersLight();
+
+                if (camera == null)
                 {
-                    var one = All[i]; float age = now - one.Since; if (age > HitShape.Lasts(one.Hit, glow)) { All.RemoveAt(i); continue; }
-                    one.Far = (one.At - eye).sqrMagnitude; All[i] = one; if (one.Game) { if (one.Hit.Burn > 0f) HitShape.Point(one.Hit, age, Mathf.Sqrt(one.Far), Visuals.BurnBright.Value * .01f * (one.Metal ? Visuals.Metal.Value * .01f : 1f), Layers); } else if (one.Hit.Burn > 0f) HitShape.Burning(one.Hit, age, Visuals.Sparks.Value, Mathf.Sqrt(one.Far), Visuals.BurnBright.Value * .01f, Layers); else HitShape.Add(one.Hit, age, Visuals.Sparks.Value, glow, core, Mathf.Sqrt(one.Far), Visuals.HitFlash.Value * .01f, Layers);
+                    ActiveHits.Clear();
+                    SteelFlashes.Clear();
+                    Glows.Clear();
+                    Clear();
+                    return;
                 }
-                for (int i = Steel.Count - 1; i >= 0; i--) if (now - Steel[i].Since >= HitShape.SteelLasts) Steel.RemoveAt(i);
-                for (int i = Glows.Count - 1; i >= 0; i--) { var g = Glows[i]; if (now - g.Since >= HitShape.SparkleLasts) Glows.RemoveAt(i); else HitShape.Sparkle(N(g.At), N(g.Normal), new System.Numerics.Vector3(g.Color.r, g.Color.g, g.Color.b), now - g.Since, N(eye), Visuals.SparkGlow.Value * .01f, Layers); }
-                Light(now, glow, dim); if (Layers.Count > 0 && game != null) Draw(camera, game); else if (_drawn) { _drawn = false; if (_mesh != null) _mesh.Clear(); }
-            }
-            catch (Exception e) { Failed(e); }
-        }
 
-        /// <summary>A small light for the surface itself and one that only shines away from it: without costly shadows, no light on the other side of the wall.</summary>
-        private static void Light(float now, float glow, float dim)
-        {
-            int used = 0; float bright = Visuals.HitBright.Value; var by = new List<Now>(All); if (by.Count > 1) by.Sort(Nearest);
-            foreach (var one in by)
+                if (game == null)
+                {
+                    ActiveHits.Clear();
+                }
+
+                float now = Time.time;
+                float glow = 1.5f;
+                float metalShare = MetalLight.IntensityFor(Visuals.MetalLightPercent.Value);
+                float core = Visuals.CoreBrightness.Value;
+                var eye = camera.transform.position;
+                Layers.Clear();
+
+                for (int index = ActiveHits.Count - 1; index >= 0; index--)
+                {
+                    ActiveHit activeHit = ActiveHits[index];
+                    float age = now - activeHit.StartTime;
+
+                    if (age > HitShape.DurationOf(activeHit.Shape, glow))
+                    {
+                        ActiveHits.RemoveAt(index);
+                        continue;
+                    }
+
+                    activeHit.DistanceSquared = (activeHit.Position - eye).sqrMagnitude;
+                    ActiveHits[index] = activeHit;
+
+                    if (activeHit.GameSparks)
+                    {
+                        if (activeHit.Shape.BurnTime > 0f)
+                        {
+                            HitShape.AddBurningPoint(activeHit.Shape, age, Mathf.Sqrt(activeHit.DistanceSquared),
+                                Visuals.BurnBrightness.Value * .01f
+                                * (activeHit.OnMetal ? Visuals.MetalLightPercent.Value * .01f : 1f), Layers);
+                        }
+                    }
+                    else if (activeHit.Shape.BurnTime > 0f)
+                    {
+                        HitShape.AddBurningBullet(activeHit.Shape, age, Visuals.SparkCount.Value,
+                            Mathf.Sqrt(activeHit.DistanceSquared), Visuals.BurnBrightness.Value * .01f, Layers);
+                    }
+                    else
+                    {
+                        HitShape.AddFlashAndSparks(activeHit.Shape, age, Visuals.SparkCount.Value, glow, core,
+                            Mathf.Sqrt(activeHit.DistanceSquared), Visuals.HitFlashBrightness.Value * .01f, Layers);
+                    }
+                }
+
+                for (int index = SteelFlashes.Count - 1; index >= 0; index--)
+                {
+                    if (now - SteelFlashes[index].Since >= HitShape.SteelLasts)
+                    {
+                        SteelFlashes.RemoveAt(index);
+                    }
+                }
+
+                for (int index = Glows.Count - 1; index >= 0; index--)
+                {
+                    var metalGlow = Glows[index];
+
+                    if (now - metalGlow.Since >= HitShape.MetalGlowLasts)
+                    {
+                        Glows.RemoveAt(index);
+                    }
+                    else
+                    {
+                        HitShape.AddMetalGlow(ToNumerics(metalGlow.Position), ToNumerics(metalGlow.Normal),
+                            new System.Numerics.Vector3(metalGlow.Color.r, metalGlow.Color.g, metalGlow.Color.b),
+                            now - metalGlow.Since, ToNumerics(eye), Visuals.MetalGlowPercent.Value * .01f, Layers);
+                    }
+                }
+
+                PlaceLights(now, glow, metalShare);
+
+                if (Layers.Count > 0 && game != null)
+                {
+                    Draw(camera, game);
+                }
+                else if (_drawn)
+                {
+                    _drawn = false;
+
+                    if (_mesh != null)
+                    {
+                        _mesh.Clear();
+                    }
+                }
+            }
+            catch (Exception error)
             {
-                if (used >= 4 || bright <= 0f) break; float strong = (one.Hit.Burn > 0f ? Visuals.LitBurn.Value * .01f : 1f) * HitShape.Light(one.Hit, now - one.Since, glow, Visuals.LitHit.Value * .01f) * bright * one.Strength * (one.Metal ? dim : 1f); if (strong < .01f) continue;
-                Shine(used++, one.At, one.Normal, one.Color, strong, Visuals.Reach.Value * .75f, one.Metal ? 0f : 1f); // metal would mirror a light that close
+                Failed(error);
             }
-            for (int i = Steel.Count - 1, most = used + 4; i >= 0 && used < most; i--) { bool more = Steel[i].Bright; float strong = HitShape.Steel(now - Steel[i].Since) * (more ? Visuals.SteelBright.Value : 2f) * dim; if (strong >= .01f) Shine(used++, Steel[i].At, Steel[i].Normal, SteelColor, strong, more ? Visuals.SteelReach.Value : 1.5f, 0f); } // 2 and 1.5 m: as the game has it there
-            for (int i = used; i < _lit && i < Pool.Count; i++) { if (Pool[i].Near != null) Pool[i].Near.enabled = false; if (Pool[i].Out != null) Pool[i].Out.enabled = false; } _lit = used;
         }
 
-        private static void Shine(int lamp, Vector3 at, Vector3 normal, Color color, float strong, float reach, float close)
+        /// <summary>
+        /// A small light for the surface itself and one that only shines away from it: without costly shadows, no
+        /// light on the other side of the wall.
+        /// </summary>
+        private static void PlaceLights(float now, float glow, float metalShare)
         {
-            var (near, off) = Lamp(lamp); near.transform.position = at + normal * .3f; near.color = color; near.range = Mathf.Min(1.4f, reach); near.intensity = strong * close; near.enabled = close > 0f; // 0: only away from the surface
-            off.transform.position = at + normal * .1f; off.transform.rotation = Quaternion.LookRotation(normal, Mathf.Abs(normal.y) > .9f ? Vector3.forward : Vector3.up); off.color = color; off.range = reach; off.intensity = strong; off.enabled = true;
+            int usedLights = 0;
+            float brightness = Visuals.HitLightBrightness.Value;
+            var byDistance = new List<ActiveHit>(ActiveHits);
+
+            if (byDistance.Count > 1)
+            {
+                byDistance.Sort(ByDistance);
+            }
+
+            foreach (ActiveHit activeHit in byDistance)
+            {
+                if (usedLights >= 4 || brightness <= 0f)
+                {
+                    break;
+                }
+
+                float intensity = (activeHit.Shape.BurnTime > 0f
+                    ? Visuals.BurnLight.Value * .01f : 1f) * HitShape.LightOf(activeHit.Shape,
+                    now - activeHit.StartTime, glow, Visuals.ImpactLight.Value * .01f) * brightness
+                    * activeHit.Strength * (activeHit.OnMetal ? metalShare : 1f);
+
+                if (intensity < .01f)
+                {
+                    continue;
+                }
+
+                // metal would mirror a light that close
+                PlaceLightPair(usedLights++, activeHit.Position, activeHit.Normal, activeHit.Color, intensity,
+                    Visuals.LightReach.Value * .75f, activeHit.OnMetal ? 0f : 1f);
+            }
+
+            // 2 and 1.5 m: as the game has it there
+            for (int index = SteelFlashes.Count - 1, mostLights = usedLights + 4; index >= 0
+                && usedLights < mostLights; index--)
+            {
+                bool isBright = SteelFlashes[index].Bright;
+                float intensity = HitShape.SteelLight(now - SteelFlashes[index].Since) * (isBright
+                    ? Visuals.SteelBrightness.Value : 2f) * metalShare;
+
+                if (intensity >= .01f)
+                {
+                    PlaceLightPair(usedLights++, SteelFlashes[index].Position, SteelFlashes[index].Normal, SteelColor,
+                        intensity, isBright ? Visuals.SteelReach.Value : 1.5f, 0f);
+                }
+            }
+
+            for (int index = usedLights; index < _litCount && index < Pool.Count; index++)
+            {
+                if (Pool[index].Near != null)
+                {
+                    Pool[index].Near.enabled = false;
+                }
+
+                if (Pool[index].Out != null)
+                {
+                    Pool[index].Out.enabled = false;
+                }
+            }
+
+            _litCount = usedLights;
+        }
+
+        private static void PlaceLightPair(int pairIndex, Vector3 position, Vector3 normal, Color color,
+            float intensity, float reach, float surfaceShare)
+        {
+            var(surfaceLight, outwardLight) = GetLightPair(pairIndex);
+            surfaceLight.transform.position = position + normal * .3f;
+            surfaceLight.color = color;
+            surfaceLight.range = Mathf.Min(1.4f, reach);
+            surfaceLight.intensity = intensity * surfaceShare;
+
+            // 0: only away from the surface
+            surfaceLight.enabled = surfaceShare > 0f;
+            outwardLight.transform.position = position + normal * .1f;
+            outwardLight.transform.rotation = Quaternion.LookRotation(normal,
+                Mathf.Abs(normal.y) > .9f ? Vector3.forward : Vector3.up);
+            outwardLight.color = color;
+            outwardLight.range = reach;
+            outwardLight.intensity = intensity;
+            outwardLight.enabled = true;
         }
 
         private static void Draw(Camera camera, TracersLight game)
         {
-            var e = camera.transform.position; var u = camera.transform.up; int p = 0, t = 0;
-            if (_at.Length < Layers.Count * TracerShape.Points) { int size = Layers.Count * 2; _at = new System.Numerics.Vector3[size * TracerShape.Points]; _uv = new System.Numerics.Vector2[_at.Length]; _color = new System.Numerics.Vector4[_at.Length]; _tri = new int[size * TracerShape.Corners]; }
-            foreach (var layer in Layers) TracerShape.Add(layer, N(e), N(u), _at, _uv, _color, _tri, ref p, ref t);
-            Base(); if (_picture == null)
+            var cameraPosition = camera.transform.position;
+            var cameraUp = camera.transform.up;
+            int pointCount = 0;
+            int triangleCount = 0;
+
+            if (_positions.Length < Layers.Count * TracerShape.PointsPerLayer)
             {
-                var skin = game._tracersMF == null ? null : game._tracersMF.GetComponent<MeshRenderer>(); if (skin == null) return;
-                _mesh = new Mesh { name = Name, indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 }; _mesh.MarkDynamic(); var g = new GameObject("sparks"); g.transform.SetParent(_root.transform, false); g.layer = game._tracersMF.gameObject.layer; g.AddComponent<MeshFilter>().sharedMesh = _mesh;
-                _picture = g.AddComponent<MeshRenderer>(); _picture.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; _picture.receiveShadows = false; _picture.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off; _picture.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+                int size = Layers.Count * 2;
+                _positions = new System.Numerics.Vector3[size * TracerShape.PointsPerLayer];
+                _textureCoordinates = new System.Numerics.Vector2[_positions.Length];
+                _colors = new System.Numerics.Vector4[_positions.Length];
+                _triangles = new int[size * TracerShape.CornersPerLayer];
             }
-            var paint = game._tracersMF.GetComponent<MeshRenderer>(); if (paint != null) _picture.sharedMaterial = paint.sharedMaterial;
-            _mesh.Clear(); _drawn = t > 0; if (t == 0) return;
-            _mesh.vertices = System.Runtime.InteropServices.MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(_at.AsSpan(0, p)).ToArray(); _mesh.uv = System.Runtime.InteropServices.MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(_uv.AsSpan(0, p)).ToArray();
-            _mesh.colors = System.Runtime.InteropServices.MemoryMarshal.Cast<System.Numerics.Vector4, Color>(_color.AsSpan(0, p)).ToArray(); _mesh.triangles = _tri.AsSpan(0, t).ToArray();
+
+            foreach (var layer in Layers)
+            {
+                TracerShape.Add(layer, ToNumerics(cameraPosition), ToNumerics(cameraUp), _positions,
+                    _textureCoordinates, _colors, _triangles, ref pointCount, ref triangleCount);
+            }
+
+            EnsureRoot();
+
+            if (_meshRenderer == null)
+            {
+                var gameRenderer = game._tracersMF == null ? null : game._tracersMF.GetComponent<MeshRenderer>();
+
+                if (gameRenderer == null)
+                {
+                    return;
+                }
+
+                _mesh = new Mesh
+                {
+                    name = ObjectName,
+                    indexFormat = UnityEngine.Rendering.IndexFormat.UInt32
+                };
+
+                _mesh.MarkDynamic();
+                var holder = new GameObject("sparks");
+                holder.transform.SetParent(_root.transform, false);
+                holder.layer = game._tracersMF.gameObject.layer;
+                holder.AddComponent<MeshFilter>().sharedMesh = _mesh;
+                _meshRenderer = holder.AddComponent<MeshRenderer>();
+                _meshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                _meshRenderer.receiveShadows = false;
+                _meshRenderer.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+                _meshRenderer.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+            }
+
+            var currentRenderer = game._tracersMF.GetComponent<MeshRenderer>();
+
+            if (currentRenderer != null)
+            {
+                _meshRenderer.sharedMaterial = currentRenderer.sharedMaterial;
+            }
+
+            _mesh.Clear();
+            _drawn = triangleCount > 0;
+
+            if (triangleCount == 0)
+            {
+                return;
+            }
+
+            _mesh.vertices = System.Runtime.InteropServices.MemoryMarshal.Cast<System.Numerics.Vector3, Vector3>(
+                _positions.AsSpan(0, pointCount)).ToArray();
+            _mesh.uv = System.Runtime.InteropServices.MemoryMarshal.Cast<System.Numerics.Vector2, Vector2>(
+                _textureCoordinates.AsSpan(0, pointCount)).ToArray();
+            _mesh.colors = System.Runtime.InteropServices.MemoryMarshal.Cast<System.Numerics.Vector4, Color>(
+                _colors.AsSpan(0, pointCount)).ToArray();
+            _mesh.triangles = _triangles.AsSpan(0, triangleCount).ToArray();
         }
 
         private static void Clear()
         {
-            _drawn = false; if (_mesh != null) _mesh.Clear(); for (int i = 0; i < _lit && i < Pool.Count; i++) { if (Pool[i].Near != null) Pool[i].Near.enabled = false; if (Pool[i].Out != null) Pool[i].Out.enabled = false; } _lit = 0;
+            _drawn = false;
+
+            if (_mesh != null)
+            {
+                _mesh.Clear();
+            }
+
+            for (int index = 0; index < _litCount && index < Pool.Count; index++)
+            {
+                if (Pool[index].Near != null)
+                {
+                    Pool[index].Near.enabled = false;
+                }
+
+                if (Pool[index].Out != null)
+                {
+                    Pool[index].Out.enabled = false;
+                }
+            }
+
+            _litCount = 0;
         }
 
         /// <summary>The raid is over, see TracerGlow.</summary>
-        internal static void Drop() { All.Clear(); Steel.Clear(); Glows.Clear(); Clear(); Pool.Clear(); if (_mesh != null) UnityEngine.Object.Destroy(_mesh); if (_root != null) UnityEngine.Object.Destroy(_root); _mesh = null; _root = null; _picture = null; }
-
-        private static void Base() { if (_root != null) return; Pool.Clear(); _picture = null; _root = new GameObject(Name); UnityEngine.Object.DontDestroyOnLoad(_root); }
-
-        private static (Light, Light) Lamp(int i)
+        internal static void RemoveAll()
         {
-            Base(); Light One(LightType type) { var g = new GameObject("lamp"); g.transform.SetParent(_root.transform, false); var l = g.AddComponent<Light>(); l.type = type; l.shadows = LightShadows.None; l.bounceIntensity = 0f; l.enabled = false; if (type == LightType.Spot) { l.spotAngle = 165f; l.innerSpotAngle = 100f; } return l; }
-            while (Pool.Count <= i) Pool.Add((One(LightType.Point), One(LightType.Spot))); return Pool[i];
+            ActiveHits.Clear();
+            SteelFlashes.Clear();
+            Glows.Clear();
+            Clear();
+            Pool.Clear();
+
+            if (_mesh != null)
+            {
+                UnityEngine.Object.Destroy(_mesh);
+            }
+
+            if (_root != null)
+            {
+                UnityEngine.Object.Destroy(_root);
+            }
+
+            _mesh = null;
+            _root = null;
+            _meshRenderer = null;
         }
 
-        private static TracersLight Game()
+        private static void EnsureRoot()
         {
-            if (_game != null) return _game; if (Time.unscaledTime < _search) return null; _search = Time.unscaledTime + 2f; return _game = UnityEngine.Object.FindFirstObjectByType<TracersLight>();
+            if (_root != null)
+            {
+                return;
+            }
+
+            Pool.Clear();
+            _meshRenderer = null;
+            _root = new GameObject(ObjectName);
+            UnityEngine.Object.DontDestroyOnLoad(_root);
         }
 
-        private static System.Numerics.Vector3 N(Vector3 v) => new System.Numerics.Vector3(v.x, v.y, v.z);
-        private static void Failed(Exception e) { if (++_errors <= 5) Plugin.Log.LogError($"Tracer hit: {e}"); if (_errors >= 5) { All.Clear(); Steel.Clear(); Glows.Clear(); try { Clear(); } catch (Exception) { } } }
+        private static (Light, Light) GetLightPair(int index)
+        {
+            EnsureRoot();
+            Light CreateLight(LightType type)
+            {
+                var holder = new GameObject("lamp");
+                holder.transform.SetParent(_root.transform, false);
+                var light = holder.AddComponent<Light>();
+                light.type = type;
+                light.shadows = LightShadows.None;
+                light.bounceIntensity = 0f;
+                light.enabled = false;
+
+                if (type == LightType.Spot)
+                {
+                    light.spotAngle = 165f;
+                    light.innerSpotAngle = 100f;
+                }
+
+                return light;
+            }
+
+            while (Pool.Count <= index)
+            {
+                Pool.Add((CreateLight(LightType.Point), CreateLight(LightType.Spot)));
+            }
+
+            return Pool[index];
+        }
+
+        private static TracersLight FindTracersLight()
+        {
+            if (_game != null)
+            {
+                return _game;
+            }
+
+            if (Time.unscaledTime < _nextSearch)
+            {
+                return null;
+            }
+
+            _nextSearch = Time.unscaledTime + 2f;
+            return _game = UnityEngine.Object.FindFirstObjectByType<TracersLight>();
+        }
+
+        private static System.Numerics.Vector3 ToNumerics(Vector3 vector) =>
+            new System.Numerics.Vector3(vector.x, vector.y, vector.z);
+
+        private static void Failed(Exception error)
+        {
+            if (++_errors <= 5)
+            {
+                Plugin.Log.LogError($"Tracer hit: {error}");
+            }
+
+            if (_errors >= 5)
+            {
+                ActiveHits.Clear();
+                SteelFlashes.Clear();
+                Glows.Clear();
+
+                try
+                {
+                    Clear();
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
     }
 }

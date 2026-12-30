@@ -8,7 +8,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>BetterMuzzleFlashAndTracers</AssemblyName>
     <RootNamespace>DynamicLights</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Authors>PotatoPilot16</Authors>
     <Product>Better Muzzle Flash &amp; Tracers</Product>

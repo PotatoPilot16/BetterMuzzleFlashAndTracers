@@ -5,128 +5,410 @@ using System.Numerics;
 namespace DynamicLights
 {
     /// <summary>
-    /// What is seen where a tracer hits, only sums: a short flash, burning bits of the tracer that fly off, and the bullet that goes on glowing where it got stuck. All of it follows from the
-    /// place and the time since the hit, so the same hit looks the same again.
+    /// What is seen where a tracer hits, only sums: a short flash, burning bits of the tracer that fly off, and
+    /// the bullet that goes on glowing where it got stuck. All of it follows from the place and the time since
+    /// the hit, so the same hit looks the same again.
     /// </summary>
     internal static class HitShape
     {
-        internal enum Ground { Hard, Soft, Thin, Water }
-        internal struct Hit { public Vector3 At, Normal, Way; public Vector4 Color; public Ground On; public bool Stuck; /* Burn: s, how long it burns off in the hole; 0: sparks */ public float Burn; }
+        internal enum Ground
+        {
+            Hard,
+            Soft,
+            Thin,
+            Water
+        }
 
-        internal const float Flash = .1f, Longest = .75f; private const float Pull = 9.81f, Drag = 2.5f;
+        internal struct Hit
+        {
+            public Vector3 Position;
+            public Vector3 Normal;
+            public Vector3 Direction;
+            public Vector4 Color;
+            public Ground Ground;
 
-        /// <summary>s: how long there is something to see.</summary>
-        internal static float Lasts(in Hit h, float glow) => h.Burn > 0f ? h.Burn : Math.Max(Longest, h.Stuck ? Ember(h, glow) : 0f);
+            // How long it burns off in the hole, in s. 0: sparks instead.
+            public bool Stuck;
+            public float BurnTime;
+        }
+
+        internal const float FlashLasts = .1f;
+        internal const float SparksLast = .75f;
+        private const float Gravity = 9.81f;
+        private const float Drag = 2.5f;
+
+        /// <summary>How long there is something to see, in s.</summary>
+        internal static float DurationOf(in Hit hit, float glow) => hit.BurnTime > 0f
+            ? hit.BurnTime : Math.Max(SparksLast, hit.Stuck ? EmberTime(hit, glow) : 0f);
 
         /// <summary>Softer ground holds the bullet, hard ground breaks it up.</summary>
-        private static float Ember(in Hit h, float glow) => glow * (h.On == Ground.Soft ? 1f : .4f);
+        private static float EmberTime(in Hit hit, float glow) => glow * (hit.Ground == Ground.Soft ? 1f : .4f);
 
         /// <summary>Of 1, for the light on the surroundings.</summary>
-        internal static float Light(in Hit h, float age, float glow, float bright)
+        internal static float LightOf(in Hit hit, float age, float glow, float brightness)
         {
-            if (h.Burn > 0f) return .6f * Fire(h, age);
-            float flash = Math.Max(0f, 1f - age / (Flash * 1.6f)), ember = h.Stuck && Ember(h, glow) > 0f ? Math.Max(0f, 1f - age / Ember(h, glow)) : 0f;
-            return (h.On == Ground.Water ? .4f : h.On == Ground.Thin ? .5f : 1f) * bright * flash * flash + .12f * ember * ember;
+            if (hit.BurnTime > 0f)
+            {
+                return .6f * FireStrength(hit, age);
+            }
+
+            float flash = Math.Max(0f, 1f - age / (FlashLasts * 1.6f));
+            float ember = hit.Stuck && EmberTime(hit, glow) > 0f ? Math.Max(0f, 1f - age / EmberTime(hit, glow)) : 0f;
+            return (hit.Ground == Ground.Water ? .4f : hit.Ground == Ground.Thin
+                ? .5f : 1f) * brightness * flash * flash + .12f * ember * ember;
         }
 
         /// <summary>Of 1: a bullet that is no tracer hits steel. As short as the flash of the game.</summary>
-        internal static float Steel(float age) { float left = Math.Clamp(1f - age / SteelLasts, 0f, 1f); return left * left; }
+        internal static float SteelLight(float age)
+        {
+            float remaining = Math.Clamp(1f - age / SteelLasts, 0f, 1f);
+            return remaining * remaining;
+        }
+
         internal const float SteelLasts = .12f;
 
         /// <summary>
-        /// A small soft glow around the sparks on metal. Low enough that the camera does not make a white ball of it. eye: it comes a little towards it, or the metal would cut it in half.
+        /// A small soft glow around the sparks on metal. Low enough that the camera does not make a white ball of
+        /// it. eye: it comes a little towards it, or the metal would cut it in half.
         /// </summary>
-        internal static void Sparkle(Vector3 at, Vector3 normal, Vector3 color, float age, Vector3 eye, float bright, List<TracerShape.Layer> to)
+        internal static void AddMetalGlow(Vector3 position, Vector3 normal, Vector3 color, float age, Vector3 eye,
+            float brightness, List<TracerShape.Layer> layers)
         {
-            if (age < 0f || age >= SparkleLasts || bright <= 0f) return; var look = eye - at; float far = look.Length(); if (far < .3f || Vector3.Dot(look, normal) <= 0f) return; // from behind the metal is in the way
-            float left = 1f - age / SparkleLasts; left *= left; var place = at + normal * .03f + look / far * .05f; float thin = Math.Min(far, 80f) * .0015f;
-            void Dot(float much, float wide) => to.Add(new TracerShape.Layer { Place = place, Way = normal, Color = new Vector4(color * (much * bright), left), Wide = Math.Max(wide, thin), Long = .01f, Tail = 0f, Front = 1f });
-            Dot(.35f, .11f); Dot(.8f, .035f);
+            if (age < 0f || age >= MetalGlowLasts || brightness <= 0f)
+            {
+                return;
+            }
+
+            var toEye = eye - position;
+            float distance = toEye.Length();
+
+            if (distance < .3f || Vector3.Dot(toEye, normal) <= 0f)
+            {
+                // from behind the metal is in the way
+                return;
+            }
+
+            float remaining = 1f - age / MetalGlowLasts;
+            remaining *= remaining;
+            var center = position + normal * .03f + toEye / distance * .05f;
+            float thinnest = Math.Min(distance, 80f) * .0015f;
+            void AddDot(float strength, float width) => layers.Add(
+                new TracerShape.Layer { Position = center, Direction = normal,
+                Color = new Vector4(color * (strength * brightness), remaining), Width = Math.Max(width, thinnest),
+                Length = .01f, TailStrength = 0f, FrontStrength = 1f });
+            AddDot(.35f, .11f);
+            AddDot(.8f, .035f);
         }
-        internal const float SparkleLasts = .15f;
+
+        internal const float MetalGlowLasts = .15f;
 
         // ---------------------------------------------------------------- burning off
 
         /// <summary>0 to 1: catches at once, flickers, and gets weaker over the second half.</summary>
-        private static float Fire(in Hit h, float age)
+        private static float FireStrength(in Hit hit, float age)
         {
-            if (age < 0f || age >= h.Burn) return 0f; float left = Left(age / h.Burn), seed = (HashCode(h.At) & 1023) * .37f;
-            float flicker = .5f + .5f * MathF.Sin(age * 41f + seed) * MathF.Sin(age * 67f + seed * 2.3f), sputter = MathF.Sin(age * 9f + seed) > .82f ? .55f : 1f; // sputters now and then
-            return left * (.65f + .35f * flicker) * sputter;
+            if (age < 0f || age >= hit.BurnTime)
+            {
+                return 0f;
+            }
+
+            float remaining = BurnLeft(age / hit.BurnTime);
+            float seed = (SeedAt(hit.Position) & 1023) * .37f;
+
+            // sputters now and then
+            float flicker = .5f + .5f * MathF.Sin(age * 41f + seed) * MathF.Sin(age * 67f + seed * 2.3f);
+            float sputter = MathF.Sin(age * 9f + seed) > .82f ? .55f : 1f;
+            return remaining * (.65f + .35f * flicker) * sputter;
         }
 
         /// <summary>1 for the first half, then down to 0.</summary>
-        internal static float Left(float part) => part < .45f ? 1f : Math.Max(0f, 1f - (part - .45f) / .55f);
+        internal static float BurnLeft(float part) => part < .45f ? 1f : Math.Max(0f, 1f - (part - .45f) / .55f);
 
         /// <summary>How many sparks come at once from this ground, of those on hard ground.</summary>
-        internal static int Many(int sparks, Ground on) => (int)MathF.Round(sparks * (on == Ground.Hard ? 1f : on == Ground.Soft ? .5f : on == Ground.Thin ? .3f : 0f));
+        internal static int SparkCountOn(int sparkCount, Ground ground) =>
+            (int)MathF.Round(sparkCount * (ground == Ground.Hard ? 1f : ground == Ground.Soft
+            ? .5f : ground == Ground.Thin ? .3f : 0f));
 
-        /// <summary>Only the burning point in the hole, for the sparks of the game: small, so that it fits them.</summary>
-        internal static void Point(in Hit h, float age, float far, float bright, List<TracerShape.Layer> to)
+        /// <summary>
+        /// Only the burning point in the hole, for the sparks of the game: small, so that it fits them.
+        /// </summary>
+        internal static void AddBurningPoint(in Hit hit, float age, float distance, float brightness,
+            List<TracerShape.Layer> layers)
         {
-            float top = Math.Max(h.Color.X, Math.Max(h.Color.Y, h.Color.Z)), fire = Fire(h, age); if (top <= 0f || age < 0f || age >= h.Burn) return; var tint = h.Color * (2f * bright / top); float white = tint.X + tint.Y + tint.Z; var spot = h.At + h.Normal * .015f; var normal = h.Normal;
-            void Dot(Vector4 c, float strong, float wide) { c.W = strong; to.Add(new TracerShape.Layer { Place = spot, Way = normal, Color = c, Wide = wide, Long = .01f, Tail = 0f, Front = 1f }); }
-            Dot(tint * .25f, .5f * fire, .09f); Dot(Vector4.Lerp(tint, new Vector4(white, white, white, 1f), .3f), Math.Min(1f, .2f + fire) * Left(age / h.Burn), Math.Max(.016f + .01f * fire, Math.Min(far, 80f) * .0011f));
+            float brightest = Math.Max(hit.Color.X, Math.Max(hit.Color.Y, hit.Color.Z));
+            float fire = FireStrength(hit, age);
+
+            if (brightest <= 0f || age < 0f || age >= hit.BurnTime)
+            {
+                return;
+            }
+
+            var tint = hit.Color * (2f * brightness / brightest);
+            float white = tint.X + tint.Y + tint.Z;
+            var center = hit.Position + hit.Normal * .015f;
+            var normal = hit.Normal;
+            void AddDot(Vector4 color, float strength, float width)
+            {
+                color.W = strength;
+                layers.Add(new TracerShape.Layer { Position = center, Direction = normal, Color = color, Width = width,
+                    Length = .01f, TailStrength = 0f, FrontStrength = 1f });
+            }
+
+            AddDot(tint * .25f, .5f * fire, .09f);
+            AddDot(Vector4.Lerp(tint, new Vector4(white, white, white, 1f), .3f),
+                Math.Min(1f, .2f + fire) * BurnLeft(age / hit.BurnTime),
+                Math.Max(.016f + .01f * fire, Math.Min(distance, 80f) * .0011f));
         }
 
-        /// <summary>The bullet sits in the hole it made and the tracer in its base burns off: a small, hot, flickering point with a glow, spitting sparks back out of the hole.</summary>
-        internal static void Burning(in Hit h, float age, int sparks, float far, float bright, List<TracerShape.Layer> to)
+        /// <summary>
+        /// The bullet sits in the hole it made and the tracer in its base burns off: a small, hot, flickering
+        /// point with a glow, spitting sparks back out of the hole.
+        /// </summary>
+        internal static void AddBurningBullet(in Hit hit, float age, int sparkCount, float distance, float brightness,
+            List<TracerShape.Layer> layers)
         {
-            float top = Math.Max(h.Color.X, Math.Max(h.Color.Y, h.Color.Z)), fire = Fire(h, age); if (top <= 0f || age < 0f || age >= h.Burn) return; var normal = h.Normal; float thin = Math.Min(far, 80f) * .0011f;
-            var hot = Vector4.Lerp(h.Color, new Vector4(top, top, top, 1f), .5f) * (3f * bright); var glow = h.Color * bright;
-            void Dot(float off, Vector4 c, float strong, float wide) { c.W = strong; to.Add(new TracerShape.Layer { Place = Out(off), Way = normal, Color = c, Wide = wide, Long = .01f, Tail = 0f, Front = 1f }); }
-            var spot = h.At; Vector3 Out(float off) => spot + normal * off;
-            Dot(.05f, glow, .45f * fire, .18f + .05f * fire); Dot(.025f, hot, .3f * fire, .06f + .03f * fire); Dot(.015f, hot, Math.Min(1f, .25f + fire), Math.Max(.026f, thin) * (1f + .8f * fire));
+            float brightest = Math.Max(hit.Color.X, Math.Max(hit.Color.Y, hit.Color.Z));
+            float fire = FireStrength(hit, age);
 
-            sparks = (int)MathF.Round(sparks * Math.Clamp(h.Burn, .5f, 6f) * .8f); var dice = new Random(HashCode(h.At)); float Next() => (float)dice.NextDouble(); var back = Vector3.Normalize(normal * 1.2f - h.Way * .6f);
-            for (int i = 0; i < sparks; i++)
+            if (brightest <= 0f || age < 0f || age >= hit.BurnTime)
             {
-                float born = h.Burn * .85f * (i + Next()) / sparks, life = .12f + .28f * Next(), fast = Next(), a = Next() * (2f * MathF.PI), z = Next() * 2f - 1f, r = MathF.Sqrt(Math.Max(0f, 1f - z * z)), size = .4f + .5f * Next(), t = age - born; if (t < 0f || t >= life) continue;
-                var way = back + new Vector3(r * MathF.Cos(a), r * MathF.Sin(a), z) * .6f; float up = Vector3.Dot(way, normal); if (up < .1f) way += normal * (.1f - up); way = Vector3.Normalize(way);
-                float v = 1f + 3f * fast * fast, slow = MathF.Exp(-Drag * t); var speed = way * (v * slow) - Vector3.UnitY * (Pull * (1f - slow) / Drag); var at = spot + normal * .02f + way * (v * (1f - slow) / Drag) - Vector3.UnitY * (Pull / Drag * (t - (1f - slow) / Drag));
-                float below = Vector3.Dot(at - spot, normal) - .02f; if (below < 0f) { at -= normal * below; speed -= normal * Math.Min(0f, Vector3.Dot(speed, normal)); }
-                float pace = speed.Length(), left = 1f - t / life; var c = hot; c.W = Math.Min(1f, 1.5f * left);
-                var spark = new TracerShape.Layer { Place = at, Way = pace > .05f ? speed / pace : normal, Color = c, Wide = Math.Max(.014f, thin) * size, Long = Math.Clamp(Math.Min(pace * .03f, pace * t), .01f, .15f), Tail = .15f, Front = 1f, Even = .4f }; to.Add(spark);
-                spark.Color = glow; spark.Color.W = .45f * c.W; spark.Wide *= 3.5f; to.Add(spark);
+                return;
+            }
+
+            var normal = hit.Normal;
+            float thinnest = Math.Min(distance, 80f) * .0011f;
+            var hotColor = Vector4.Lerp(hit.Color, new Vector4(brightest, brightest, brightest, 1f),
+                .5f) * (3f * brightness);
+            var glowColor = hit.Color * brightness;
+            void AddDot(float height, Vector4 color, float strength, float width)
+            {
+                color.W = strength;
+                layers.Add(new TracerShape.Layer { Position = Above(height), Direction = normal, Color = color,
+                    Width = width, Length = .01f, TailStrength = 0f, FrontStrength = 1f });
+            }
+
+            var hole = hit.Position;
+            Vector3 Above(float height) => hole + normal * height;
+            AddDot(.05f, glowColor, .45f * fire, .18f + .05f * fire);
+            AddDot(.025f, hotColor, .3f * fire, .06f + .03f * fire);
+            AddDot(.015f, hotColor, Math.Min(1f, .25f + fire), Math.Max(.026f, thinnest) * (1f + .8f * fire));
+            sparkCount = (int)MathF.Round(sparkCount * Math.Clamp(hit.BurnTime, .5f, 6f) * .8f);
+            var random = new Random(SeedAt(hit.Position));
+            float Next() => (float)random.NextDouble();
+            var outward = Vector3.Normalize(normal * 1.2f - hit.Direction * .6f);
+
+            for (int index = 0; index < sparkCount; index++)
+            {
+                float startTime = hit.BurnTime * .85f * (index + Next()) / sparkCount;
+                float lifetime = .12f + .28f * Next();
+                float speedChance = Next();
+                float angle = Next() * (2f * MathF.PI);
+                float axial = Next() * 2f - 1f;
+                float radial = MathF.Sqrt(Math.Max(0f, 1f - axial * axial));
+                float size = .4f + .5f * Next();
+                float sparkAge = age - startTime;
+
+                if (sparkAge < 0f || sparkAge >= lifetime)
+                {
+                    continue;
+                }
+
+                var direction = outward + new Vector3(radial * MathF.Cos(angle), radial * MathF.Sin(angle),
+                    axial) * .6f;
+                float upward = Vector3.Dot(direction, normal);
+
+                if (upward < .1f)
+                {
+                    direction += normal * (.1f - upward);
+                }
+
+                direction = Vector3.Normalize(direction);
+                float startSpeed = 1f + 3f * speedChance * speedChance;
+                float dragLeft = MathF.Exp(-Drag * sparkAge);
+                var velocity = direction * (startSpeed * dragLeft) - Vector3.UnitY * (Gravity * (1f - dragLeft) / Drag);
+                var position = hole + normal * .02f + direction * (startSpeed * (1f - dragLeft) / Drag)
+                    - Vector3.UnitY * (Gravity / Drag * (sparkAge - (1f - dragLeft) / Drag));
+                float clearance = Vector3.Dot(position - hole, normal) - .02f;
+
+                if (clearance < 0f)
+                {
+                    position -= normal * clearance;
+                    velocity -= normal * Math.Min(0f, Vector3.Dot(velocity, normal));
+                }
+
+                float currentSpeed = velocity.Length();
+                float remaining = 1f - sparkAge / lifetime;
+                var color = hotColor;
+                color.W = Math.Min(1f, 1.5f * remaining);
+                var spark = new TracerShape.Layer
+                {
+                    Position = position,
+                    Direction = currentSpeed > .05f ? velocity / currentSpeed : normal,
+                    Color = color,
+                    Width = Math.Max(.014f, thinnest) * size,
+                    Length = Math.Clamp(Math.Min(currentSpeed * .03f, currentSpeed * sparkAge), .01f, .15f),
+                    TailStrength = .15f,
+                    FrontStrength = 1f,
+                    Evenness = .4f
+                };
+
+                layers.Add(spark);
+                spark.Color = glowColor;
+                spark.Color.W = .45f * color.W;
+                spark.Width *= 3.5f;
+                layers.Add(spark);
             }
         }
 
         // ---------------------------------------------------------------- flash and sparks
 
-        /// <summary>bright: of the flash, 0 to 1. far, m: to the eye. From afar the sparks are drawn a little thicker, or they would be thinner than a pixel.</summary>
-        internal static void Add(in Hit h, float age, int sparks, float glow, float core, float far, float bright, List<TracerShape.Layer> to)
+        /// <summary>
+        /// brightness: of the flash, 0 to 1. distance: to the eye, in m. From afar the sparks are drawn a little
+        /// thicker, or they would be thinner than a pixel.
+        /// </summary>
+        internal static void AddFlashAndSparks(in Hit hit, float age, int sparkCount, float glow, float core,
+            float distance, float brightness, List<TracerShape.Layer> layers)
         {
-            float top = Math.Max(h.Color.X, Math.Max(h.Color.Y, h.Color.Z)); if (top <= 0f || age < 0f) return;
-            var hot = Vector4.Lerp(h.Color, new Vector4(top, top, top, 1f), .6f) * Math.Max(1f, core); var normal = h.Normal; var place = h.At + normal * .03f;
-            void Dot(Vector4 c, float strong, float wide) { c.W = strong; to.Add(new TracerShape.Layer { Place = place, Way = normal, Color = c, Wide = wide, Long = .01f, Tail = 0f, Front = 1f }); }
-            if (age < Flash) { float left = 1f - age / Flash, much = h.On == Ground.Thin || h.On == Ground.Water ? .5f : 1f; much *= bright; Dot(h.Color, .5f * left * much, .4f); Dot(hot, left * much, .08f + .04f * left); }
-            if (h.Stuck && Ember(h, glow) > 0f && age < Ember(h, glow)) { float left = 1f - age / Ember(h, glow); Dot(h.Color, .35f * left, .12f); Dot(hot, left, .02f + .015f * left); }
-            if (age >= Longest) return;
+            float brightest = Math.Max(hit.Color.X, Math.Max(hit.Color.Y, hit.Color.Z));
 
-            sparks = Many(sparks, h.On);
-            var dice = new Random(HashCode(h.At)); float Next() => (float)dice.NextDouble();
-            var off = h.Way - 2f * Vector3.Dot(h.Way, h.Normal) * h.Normal; float flat = 1f - Math.Abs(Vector3.Dot(h.Way, h.Normal)); // the flatter the hit, the more goes on in the flying direction
-            for (int i = 0; i < sparks; i++)
+            if (brightest <= 0f || age < 0f)
             {
-                float a = Next() * (2f * MathF.PI), z = Next() * 2f - 1f, r = MathF.Sqrt(Math.Max(0f, 1f - z * z)), fast = Next(), life = Longest * (.3f + .7f * Next()), size = .6f + .8f * Next();
-                if (age >= life) continue;
-                var way = h.Normal * .55f + off * (.2f + .9f * flat) + new Vector3(r * MathF.Cos(a), r * MathF.Sin(a), z) * .65f; float up = Vector3.Dot(way, h.Normal); if (up < .05f) way += h.Normal * (.05f - up); way = Vector3.Normalize(way);
-                float v = (h.On == Ground.Soft ? 2f + 5f * fast * fast : 3f + 12f * fast * fast), slow = MathF.Exp(-Drag * age); var speed = way * (v * slow) - Vector3.UnitY * (Pull * (1f - slow) / Drag);
-                var at = place + way * (v * (1f - slow) / Drag) - Vector3.UnitY * (Pull / Drag * (age - (1f - slow) / Drag));
-                float below = Vector3.Dot(at - place, h.Normal); if (below < 0f) { at -= h.Normal * below; speed -= h.Normal * Math.Min(0f, Vector3.Dot(speed, h.Normal)); } // it lies on the ground, or slides down the wall
-                float pace = speed.Length(), left = 1f - age / life; var c = Vector4.Lerp(h.Color * 2f, hot, .1f + .6f * left); c.W = Math.Min(1f, 1.6f * left);
-                var spark = new TracerShape.Layer { Place = at, Way = pace > .05f ? speed / pace : h.Normal, Color = c, Wide = Math.Max(.018f, Math.Min(far, 80f) * .0011f) * size, Long = Math.Clamp(Math.Min(pace * .03f, pace * age), .01f, .4f), Tail = .15f, Front = 1f, Even = .4f }; to.Add(spark);
-                spark.Color = h.Color; spark.Color.W = .5f * c.W; spark.Wide *= 3.5f; to.Add(spark); // its glow, in the color of the tracer
+                return;
+            }
+
+            var hotColor = Vector4.Lerp(hit.Color, new Vector4(brightest, brightest, brightest, 1f), .6f) * Math.Max(1f,
+                core);
+            var normal = hit.Normal;
+            var center = hit.Position + normal * .03f;
+            void AddDot(Vector4 color, float strength, float width)
+            {
+                color.W = strength;
+                layers.Add(new TracerShape.Layer { Position = center, Direction = normal, Color = color, Width = width,
+                    Length = .01f, TailStrength = 0f, FrontStrength = 1f });
+            }
+
+            if (age < FlashLasts)
+            {
+                float remaining = 1f - age / FlashLasts;
+                float share = hit.Ground == Ground.Thin || hit.Ground == Ground.Water ? .5f : 1f;
+                share *= brightness;
+                AddDot(hit.Color, .5f * remaining * share, .4f);
+                AddDot(hotColor, remaining * share, .08f + .04f * remaining);
+            }
+
+            if (hit.Stuck && EmberTime(hit, glow) > 0f && age < EmberTime(hit, glow))
+            {
+                float remaining = 1f - age / EmberTime(hit, glow);
+                AddDot(hit.Color, .35f * remaining, .12f);
+                AddDot(hotColor, remaining, .02f + .015f * remaining);
+            }
+
+            if (age >= SparksLast)
+            {
+                return;
+            }
+
+            sparkCount = SparkCountOn(sparkCount, hit.Ground);
+            var random = new Random(SeedAt(hit.Position));
+            float Next() => (float)random.NextDouble();
+            var reflected = hit.Direction - 2f * Vector3.Dot(hit.Direction, hit.Normal) * hit.Normal;
+
+            // the flatter the hit, the more goes on in the flying direction
+            float flatness = 1f - Math.Abs(Vector3.Dot(hit.Direction, hit.Normal));
+
+            for (int index = 0; index < sparkCount; index++)
+            {
+                float angle = Next() * (2f * MathF.PI);
+                float axial = Next() * 2f - 1f;
+                float radial = MathF.Sqrt(Math.Max(0f, 1f - axial * axial));
+                float speedChance = Next();
+                float lifetime = SparksLast * (.3f + .7f * Next());
+                float size = .6f + .8f * Next();
+
+                if (age >= lifetime)
+                {
+                    continue;
+                }
+
+                var direction = hit.Normal * .55f + reflected * (.2f + .9f * flatness)
+                    + new Vector3(radial * MathF.Cos(angle), radial * MathF.Sin(angle), axial) * .65f;
+                float upward = Vector3.Dot(direction, hit.Normal);
+
+                if (upward < .05f)
+                {
+                    direction += hit.Normal * (.05f - upward);
+                }
+
+                direction = Vector3.Normalize(direction);
+                float startSpeed = (hit.Ground == Ground.Soft
+                    ? 2f + 5f * speedChance * speedChance : 3f + 12f * speedChance * speedChance);
+                float dragLeft = MathF.Exp(-Drag * age);
+                var velocity = direction * (startSpeed * dragLeft) - Vector3.UnitY * (Gravity * (1f - dragLeft) / Drag);
+                var position = center + direction * (startSpeed * (1f - dragLeft) / Drag)
+                    - Vector3.UnitY * (Gravity / Drag * (age - (1f - dragLeft) / Drag));
+                float clearance = Vector3.Dot(position - center, hit.Normal);
+
+                // it lies on the ground, or slides down the wall
+                if (clearance < 0f)
+                {
+                    position -= hit.Normal * clearance;
+                    velocity -= hit.Normal * Math.Min(0f, Vector3.Dot(velocity, hit.Normal));
+                }
+
+                float currentSpeed = velocity.Length();
+                float remaining = 1f - age / lifetime;
+                var color = Vector4.Lerp(hit.Color * 2f, hotColor, .1f + .6f * remaining);
+                color.W = Math.Min(1f, 1.6f * remaining);
+                var spark = new TracerShape.Layer
+                {
+                    Position = position,
+                    Direction = currentSpeed > .05f ? velocity / currentSpeed : hit.Normal,
+                    Color = color,
+                    Width = Math.Max(.018f, Math.Min(distance, 80f) * .0011f) * size,
+                    Length = Math.Clamp(Math.Min(currentSpeed * .03f, currentSpeed * age), .01f, .4f),
+                    TailStrength = .15f,
+                    FrontStrength = 1f,
+                    Evenness = .4f
+                };
+
+                layers.Add(spark);
+                spark.Color = hit.Color;
+                spark.Color.W = .5f * color.W;
+                spark.Width *= 3.5f;
+
+                // its glow, in the color of the tracer
+                layers.Add(spark);
             }
         }
 
-        /// <summary>0 to 1, evenly spread. It follows from the exact place, so a replay of the raid decides the same.</summary>
-        internal static float Luck(Vector3 p)
+        /// <summary>
+        /// 0 to 1, evenly spread. It follows from the exact place, so a replay of the raid decides the same.
+        /// </summary>
+        internal static float ChanceAt(Vector3 point)
         {
-            uint h = 2166136261; foreach (float f in new[] { p.X, p.Y, p.Z }) { h = unchecked((h ^ unchecked((uint)BitConverter.SingleToInt32Bits(f))) * 16777619); h ^= h >> 15; }
-            h = unchecked((h ^ h >> 16) * 0x85ebca6b); h = unchecked((h ^ h >> 13) * 0xc2b2ae35); h ^= h >> 16; return (h >> 8) / 16777216f;
+            uint hash = 2166136261;
+
+            foreach (float coordinate in new[]
+            {
+                point.X,
+                point.Y,
+                point.Z
+            }
+
+            )
+            {
+                hash = unchecked((hash ^ unchecked((uint)BitConverter.SingleToInt32Bits(coordinate))) * 16777619);
+                hash ^= hash >> 15;
+            }
+
+            hash = unchecked((hash ^ hash >> 16) * 0x85ebca6b);
+            hash = unchecked((hash ^ hash >> 13) * 0xc2b2ae35);
+            hash ^= hash >> 16;
+            return (hash >> 8) / 16777216f;
         }
 
-        private static int HashCode(Vector3 p) => unchecked((int)MathF.Round(p.X * 50f) * 73856093 ^ (int)MathF.Round(p.Y * 50f) * 19349663 ^ (int)MathF.Round(p.Z * 50f) * 83492791);
+        private static int SeedAt(Vector3 point) =>
+            unchecked((int)MathF.Round(point.X * 50f) * 73856093 ^ (int)MathF.Round(point.Y * 50f)
+            * 19349663 ^ (int)MathF.Round(point.Z * 50f) * 83492791);
     }
 }

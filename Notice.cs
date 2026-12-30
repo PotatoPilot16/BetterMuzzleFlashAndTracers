@@ -7,23 +7,37 @@ namespace DynamicLights
     public class Notice : MonoBehaviour
     {
 #if !SPT41
-        public Notice(IntPtr pointer) : base(pointer) { }
+        public Notice(IntPtr pointer)
+            : base(pointer)
+        {
+        }
 #endif
-
         internal static Notice Instance;
-        private static string _text; private static float _until;
+        private static string _text;
+        private static float _visibleUntil;
 
         internal static void Say(string text)
         {
-            if (Instance == null) return;
-            _text = text; _until = Time.unscaledTime + 3f; Instance.enabled = true;
+            if (Instance == null)
+            {
+                return;
+            }
+
+            _text = text;
+            _visibleUntil = Time.unscaledTime + 3f;
+            Instance.enabled = true;
         }
 
         private void OnGUI()
         {
-            if (Time.unscaledTime < _until) GUI.Label(new Rect(20, Screen.height * .35f, 700, 40), "<size=22><b>" + _text + "</b></size>");
-            else enabled = false;
+            if (Time.unscaledTime < _visibleUntil)
+            {
+                GUI.Label(new Rect(20, Screen.height * .35f, 700, 40), "<size=22><b>" + _text + "</b></size>");
+            }
+            else
+            {
+                enabled = false;
+            }
         }
     }
 }
-

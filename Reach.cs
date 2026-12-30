@@ -4,37 +4,115 @@ using UnityEngine;
 namespace DynamicLights
 {
     /// <summary>
-    /// The game draws no shadow further than about 80 m from the camera, whatever a light asks for. When a gun beyond that fires, the limit goes up for a few seconds. The sun shares the
-    /// limit: its shadow pictures are divided anew, so that those close to the camera stay as sharp. With only one picture for the sun (low shadow quality) that is not possible, then
-    /// the limit goes up at night only.
+    /// The game draws no shadow further than about 80 m from the camera, whatever a light asks for. When a gun
+    /// beyond that fires, the limit goes up for a few seconds. The sun shares the limit: its shadow pictures are
+    /// divided anew, so that those close to the camera stay as sharp. With only one picture for the sun (low
+    /// shadow quality) that is not possible, then the limit goes up at night only.
     /// </summary>
     internal static class Reach
     {
-        private static float _base, _ours = -1f, _until, _wanted, _two; private static Vector3 _four; private static int _cascades; private static bool _told;
+        private static float _gameDistance;
+        private static float _raisedDistance = -1f;
+        private static float _raisedUntil;
+        private static float _wantedDistance;
+        private static float _gameSplitTwo;
+        private static Vector3 _gameSplitFour;
+        private static int _cascades;
+        private static bool _logged;
 
         /// <summary>A light is on and should be seen with shadows this far from the camera.</summary>
-        internal static void Need(float far) { float now = Time.unscaledTime; if (now >= _until) _wanted = 0f; _wanted = Mathf.Max(_wanted, far); _until = now + 10f; }
+        internal static void Request(float distance)
+        {
+            float now = Time.unscaledTime;
+
+            if (now >= _raisedUntil)
+            {
+                _wantedDistance = 0f;
+            }
+
+            _wantedDistance = Mathf.Max(_wantedDistance, distance);
+            _raisedUntil = now + 10f;
+        }
 
         /// <summary>What the game wants at the moment.</summary>
-        internal static float Game { get { float now = QualitySettings.shadowDistance; return _ours > 0f && Mathf.Abs(now - _ours) < .01f ? _base : now; } }
+        internal static float GameDistance
+        {
+            get
+            {
+                float now = QualitySettings.shadowDistance;
+                return _raisedDistance > 0f && Mathf.Abs(now - _raisedDistance) < .01f ? _gameDistance : now;
+            }
+        }
 
         /// <summary>Every frame, after the game has set its own distance.</summary>
         internal static void Tick()
         {
-            float game = Game, want = Time.unscaledTime < _until ? _wanted * 1.15f : 0f; // shadows fade out over the last part of the distance
-            if (want <= game || game <= 1f || QualitySettings.shadowCascades <= 1 && !Night()) { Back(game); return; }
-            if (_ours < 0f) { _cascades = QualitySettings.shadowCascades; _two = QualitySettings.shadowCascade2Split; _four = QualitySettings.shadowCascade4Split; }
-            _base = game; _ours = want; QualitySettings.shadowDistance = want; float part = game / want;
-            if (_cascades == 4) QualitySettings.shadowCascade4Split = _four * part; else if (_cascades == 2) QualitySettings.shadowCascade2Split = _two * part;
-            if (!_told) { _told = true; Plugin.Log.LogDebug(FormattableString.Invariant($"Distant flash: shadows up to {want:0} m for a moment, the game stops at {game:0} m; {_cascades} shadow pictures for the sun")); }
+            // shadows fade out over the last part of the distance
+            float gameDistance = GameDistance;
+            float wantedDistance = Time.unscaledTime < _raisedUntil ? _wantedDistance * 1.15f : 0f;
+
+            if (wantedDistance <= gameDistance || gameDistance <= 1f
+                || QualitySettings.shadowCascades <= 1 && !IsNight())
+            {
+                Restore(gameDistance);
+                return;
+            }
+
+            if (_raisedDistance < 0f)
+            {
+                _cascades = QualitySettings.shadowCascades;
+                _gameSplitTwo = QualitySettings.shadowCascade2Split;
+                _gameSplitFour = QualitySettings.shadowCascade4Split;
+            }
+
+            _gameDistance = gameDistance;
+            _raisedDistance = wantedDistance;
+            QualitySettings.shadowDistance = wantedDistance;
+            float share = gameDistance / wantedDistance;
+
+            if (_cascades == 4)
+            {
+                QualitySettings.shadowCascade4Split = _gameSplitFour * share;
+            }
+            else if (_cascades == 2)
+            {
+                QualitySettings.shadowCascade2Split = _gameSplitTwo * share;
+            }
+
+            if (!_logged)
+            {
+                _logged = true;
+                Plugin.Log.LogDebug(
+                    FormattableString.Invariant($"Distant flash: shadows up to {wantedDistance:0} m for a moment, ")
+                    + FormattableString.Invariant($"the game stops at {gameDistance:0} m; ")
+                    + FormattableString.Invariant($"{_cascades} shadow pictures for the sun"));
+            }
         }
 
-        internal static void Back(float game)
+        internal static void Restore(float gameDistance)
         {
-            if (_ours < 0f) return; _ours = -1f; QualitySettings.shadowDistance = game;
-            if (_cascades == 4) QualitySettings.shadowCascade4Split = _four; else if (_cascades == 2) QualitySettings.shadowCascade2Split = _two;
+            if (_raisedDistance < 0f)
+            {
+                return;
+            }
+
+            _raisedDistance = -1f;
+            QualitySettings.shadowDistance = gameDistance;
+
+            if (_cascades == 4)
+            {
+                QualitySettings.shadowCascade4Split = _gameSplitFour;
+            }
+            else if (_cascades == 2)
+            {
+                QualitySettings.shadowCascade2Split = _gameSplitTwo;
+            }
         }
 
-        private static bool Night() { var sky = TOD_Sky.Instance; return sky != null && sky.IsNight; }
+        private static bool IsNight()
+        {
+            var sky = TOD_Sky.Instance;
+            return sky != null && sky.IsNight;
+        }
     }
 }
