@@ -24,16 +24,19 @@ namespace DynamicLights
 
     public enum TracerLook
     {
-        Laser,
-        LikeTheGame
+        Realistic,
+        VanillaLike,
+        Cinematic
     }
 
     /// <summary>
     /// Muzzle flashes cast shadows, tracers give light and cast shadows too. Only the picture, nothing else is
     /// touched.
     /// </summary>
-    [BepInPlugin(Guid, Name, Version)]
+    [BepInPlugin(Guid, Name, LoaderVersion)]
     [BepInProcess("EscapeFromTarkov.exe")]
+    [BepInDependency(HollywoodFx.Guid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(HollywoodGraphics.Guid, BepInDependency.DependencyFlags.SoftDependency)]
 #if SPT41
     public class Plugin : BaseUnityPlugin
 #else
@@ -42,7 +45,14 @@ namespace DynamicLights
     {
         public const string Guid = "com.potatopilot16.bettermuzzleflashandtracers";
         public const string Name = "PotatoPilot16-BetterMuzzleFlashAndTracers";
-        public const string Version = "1.0.1";
+        public const string Version = "1.1.0";
+
+#if SPT41
+        // BepInEx 5 takes numbers only and leaves the mod out if there is a word like beta in it
+        private const string LoaderVersion = "1.1.0";
+#else
+        private const string LoaderVersion = Version;
+#endif
 #if SPT41
         internal static ManualLogSource Log;
 #else
@@ -91,6 +101,7 @@ namespace DynamicLights
             const string performanceSection = "2. Performance";
             const string flashSection = "3. Muzzle flashes";
             const string tracerSection = "4. Tracers";
+            OldSettings.Rename(Config);
             On = Config.Bind(generalSection, "Mod switched on", true,
                 Menu.Simple(1, "Off: everything exactly as in the game."));
             SwitchKey = Config.Bind(generalSection, "Switch on / off (key)", KeyboardShortcut.Empty,
@@ -104,9 +115,10 @@ namespace DynamicLights
             TracerShadows = Config.Bind(tracerSection, "Light: casts shadows", true,
                 Menu.Advanced("People, walls and things throw shadows in the light of tracers. How many at once: "
                     + "section 2."));
-            MostTracerShadows = Config.Bind(performanceSection, "Tracer lights with shadows at once", 5,
-                Menu.Simple(3, "Costs only while tracers fly. The nearest ones, each tracer has up to 4 lights.",
-                new AcceptableValueRange<int>(1, 24)));
+            MostTracerShadows = Config.Bind(performanceSection, "Tracer lights with shadows at once", 12,
+                Menu.Simple(3, "Costs only while tracers fly. The nearest ones, each tracer has up to 6 lights, and "
+                    + "as many as are left fade out behind it. Lower gives more frames per second.",
+                    new AcceptableValueRange<int>(1, 24)));
             FlashKind = Config.Bind(flashSection, "Light of muzzle flashes", FlashLight.WithShadows,
                 Menu.Advanced("WithShadows: as bright and as wide as in the game, but people, walls and things "
                     + "throw shadows, and the light no longer shines through them. OnlyTheShooter: a short light on "
@@ -123,9 +135,10 @@ namespace DynamicLights
                     + "distant gun fires, which costs frames per second.", new AcceptableValueRange<float>(5f, 250f)));
             MostFlashShadows = Config.Bind(performanceSection, "Muzzle flashes with shadows at once", 10,
                 Menu.Simple(2, "Costs only while guns fire. The nearest guns.", new AcceptableValueRange<int>(1, 20)));
-            FlashShadowStart = Config.Bind(flashSection, "Shadows: start (m from the muzzle)", .15f,
-                Menu.Advanced("Anything closer throws no shadow. Otherwise the muzzle device would block most of "
-                    + "the light.", new AcceptableValueRange<float>(.1f, 1f)));
+            FlashShadowStart = Config.Bind(flashSection, "Shadows: start away from the muzzle (m)", .4f,
+                Menu.Advanced("Anything closer throws no shadow. Otherwise the gun itself would throw a huge one. "
+                    + "Walls this close still do, so that no light gets through.",
+                    new AcceptableValueRange<float>(.1f, 1f)));
             ShooterReach = Config.Bind(flashSection, "Only the shooter: reach (m)", 1.6f,
                 Menu.Advanced("From the muzzle. Below about 1.7 the floor under somebody standing stays dark.",
                 new AcceptableValueRange<float>(.5f, 6f)));
@@ -150,7 +163,20 @@ namespace DynamicLights
                 Log.LogError($"Muzzle flash lights not hooked, they stay as in the game: {error.Message}");
             }
 
+            try
+            {
+                new Harmony(Guid).Patch(AccessTools.DeclaredMethod(typeof(MuzzleManager), "UpdateLights")
+                    ?? throw new MissingMethodException("MuzzleManager.UpdateLights"),
+                    postfix: new HarmonyMethod(typeof(GunShadow), nameof(GunShadow.AfterLightFound)));
+            }
+            catch (Exception error)
+            {
+                Log.LogWarning($"Muzzle brakes throw a shadow in their own flash: {error.Message}");
+            }
+
             Visuals.Bind(Config, Guid);
+            HollywoodFx.Bind(Config, generalSection);
+            HollywoodGraphics.Bind(Config, generalSection);
             AddComponent<Runner>();
             Notice.Instance = AddComponent<Notice>();
             Notice.Instance.enabled = false;
@@ -170,6 +196,8 @@ namespace DynamicLights
 
         private void Update()
         {
+            GunShadow.Restore();
+
             if (IsPressed(Plugin.SwitchKey))
             {
                 Plugin.On.Value = !Plugin.On.Value;
@@ -191,11 +219,14 @@ namespace DynamicLights
             }
 
             MuzzleGlow.Tick();
+            MuzzleGlow.Hook();
             Visuals.Tick();
+            HollywoodFx.Tick();
         }
 
         private void LateUpdate()
         {
+            TracerShowcase.Tick();
             TracerHit.Tick();
 
             if (_errors >= 5)

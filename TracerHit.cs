@@ -74,6 +74,11 @@ namespace DynamicLights
         /// </summary>
         public static void AfterBulletHit(Shot __0, PlayerHitInfo __1, bool __runOriginal)
         {
+            if (__0 != null)
+            {
+                TracerGlow.BulletLanded(__0);
+            }
+
             if (!__runOriginal || !HitsWanted && !SteelWanted && !MetalLight.Replaced || __0 == null || __1 != null)
             {
                 return;
@@ -126,7 +131,7 @@ namespace DynamicLights
 
             var game = FindTracersLight();
 
-            if (game != null && __0.GetTimeSinceShot > game._maxFlyingTime)
+            if (game != null && __0.GetTimeSinceShot > game._maxFlyingTime || TracerKind.HasBurntOut(__0))
             {
                 // burnt out
                 return false;
@@ -297,7 +302,7 @@ namespace DynamicLights
                 }
             }
 
-            if (Visuals.SameForAllCalibers.Value || Visuals.LikeTheGame)
+            if (Visuals.SameForAllCalibers.Value || Visuals.VanillaLike)
             {
                 color = TracerSame.EvenColor(color, Visuals.BrighterGlow.Value ? Visuals.CoreBrightness.Value : 0f);
             }
@@ -365,7 +370,7 @@ namespace DynamicLights
                 stuck = false;
             }
 
-            bool evenLook = Visuals.SameForAllCalibers.Value || Visuals.LikeTheGame;
+            bool evenLook = Visuals.SameForAllCalibers.Value || Visuals.VanillaLike;
             var shape = new HitShape.Hit
             {
                 Position = ToNumerics(position),

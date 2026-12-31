@@ -26,12 +26,33 @@ namespace DynamicLights
         internal static ConfigEntry<bool> SparksOnHit;
         internal static ConfigEntry<bool> SteelFlash;
         internal static ConfigEntry<TracerLook> Look;
+        internal static ConfigEntry<bool> SmoothFlight;
+        internal static ConfigEntry<float> IgniteDistance;
+        internal static ConfigEntry<bool> ShorterNearGun;
+        internal static ConfigEntry<float> TracerBurnTime;
+        internal static ConfigEntry<bool> BounceFlicker;
         private static ConfigEntry<KeyboardShortcut> _switchKey;
-        internal static bool LikeTheGame => Look.Value == TracerLook.LikeTheGame;
+        internal static TracerLook ActiveLook => TracerShowcase.ShownLook ?? Look.Value;
+        internal static bool VanillaLike => ActiveLook == TracerLook.VanillaLike;
+        internal static bool Cinematic => ActiveLook == TracerLook.Cinematic;
 
+        /// <summary>The streaks that the game draws itself can not be changed.</summary>
+        private static bool OwnStreaks => RoundShape.Value || VanillaLike;
+
+        /// <summary>m</summary>
+        internal static float ActiveIgniteDistance => OwnStreaks ? IgniteDistance.Value : 0f;
+
+        /// <summary>m, the stretch after the gun that a streak does not reach back into. 0: right to the gun.</summary>
+        internal static float ActiveGapAtGun => ShorterNearGun.Value ? ActiveIgniteDistance : 0f;
+
+        /// <summary>s, 0: as long as in the game.</summary>
+        internal static float ActiveBurnTime => OwnStreaks ? TracerBurnTime.Value : 0f;
+
+        internal static bool ActiveBounceFlicker => OwnStreaks && BounceFlicker.Value;
         internal static ConfigEntry<float> LightBrightness;
         internal static ConfigEntry<float> LightReach;
         internal static ConfigEntry<float> LitPathLength;
+        internal static ConfigEntry<float> Afterglow;
         internal static ConfigEntry<float> LightRange;
         internal static ConfigEntry<float> HaloStrength;
         internal static ConfigEntry<float> HaloWidth;
@@ -59,15 +80,39 @@ namespace DynamicLights
 
         internal static void Bind(ConfigFile config, string guid)
         {
+            TracerShowcase.Bind(config);
             const string generalSection = "1. General";
             const string tracerSection = "4. Tracers";
             On = config.Bind(generalSection, "Tracers: light and smooth look", true,
                 Menu.Simple(3, "Tracer rounds light up what they fly past and have a smooth, round shape. Off: "
                     + "exactly as in the game."));
-            Look = config.Bind(generalSection, "Tracers: look", TracerLook.Laser,
-                Menu.Simple(4, "Laser: rifle rounds are a long, bright line, every caliber is equally bright. "
-                    + "LikeTheGame: size, colors and brightness of the game, only smooth and round where the game "
-                    + "shows a plus sign. Both give light."));
+            Look = config.Bind(generalSection, "Tracers: look", TracerLook.Realistic,
+                Menu.Simple(4, "Realistic: rifle rounds are a long, bright line, every caliber is equally bright. "
+                    + "VanillaLike: size, colors and brightness of the game, only smooth and round where the game "
+                    + "shows a plus sign. Cinematic: like Realistic, but with more red or green and less white. "
+                    + "All give light."));
+            SmoothFlight = config.Bind(tracerSection, "Smooth flight", true,
+                Menu.Advanced("Not for the look VanillaLike. A bullet moves up to 16 m from one picture to the next at "
+                    + "60 frames per second. On: the streak always covers all of that way, so there are no gaps, "
+                    + "and it flies right up to what it hits. Off: it jumps from place to place and disappears "
+                    + "before the wall."));
+            IgniteDistance = config.Bind(tracerSection, "Full brightness after (m)", 10f,
+                Menu.Advanced("A tracer has just caught fire when it leaves the gun: streak and light are faint "
+                    + "there and grow until they are at full brightness this far away at the latest. Every tracer "
+                    + "is a little different: at 10 m, somewhere from 6 to 10 m. Does nothing while \"Round, "
+                    + "natural shape\" is off, except for VanillaLike. 0: at full brightness from the muzzle on, as "
+                    + "in the game.", new AcceptableValueRange<float>(0f, 100f)));
+            ShorterNearGun = config.Bind(tracerSection, "Shorter streak near the gun", true,
+                Menu.Advanced("On: the streak does not reach back into the first meters, where the tracer was still "
+                    + "faint (\"Full brightness after\"). Off: right after the shot it reaches back to the gun."));
+            TracerBurnTime = config.Bind(tracerSection, "Burns out after (s)", 2f,
+                Menu.Advanced("A tracer that has flown this long starts to flicker and goes out within a second. "
+                    + "After 2 s most rifle rounds are 700 to 1000 m away. Does nothing while \"Round, natural "
+                    + "shape\" is off, except for VanillaLike. 0: it burns as long as in the game.",
+                    new AcceptableValueRange<float>(0f, 7f)));
+            BounceFlicker = config.Bind(tracerSection, "Flickers after a bounce", true,
+                Menu.Advanced("A tracer that has bounced off something flickers a little from then on. Does nothing "
+                    + "while \"Round, natural shape\" is off, except for VanillaLike."));
             _switchKey = config.Bind(tracerSection, "Switch on / off (key)", KeyboardShortcut.Empty,
                 Menu.Advanced("Press it in a raid to compare with the game's own tracers."));
             TracersGiveLight = config.Bind(tracerSection, "Light up their surroundings", true,
@@ -82,36 +127,44 @@ namespace DynamicLights
             LitPathLength = config.Bind(tracerSection, "Light: length of the lit path (m)", 1f,
                 Menu.Advanced("Behind the bullet, at least this far. A bullet flies about 15 m from one picture to "
                     + "the next, and all of that is always lit.", new AcceptableValueRange<float>(1f, 40f)));
-            LightsPerTracer = config.Bind(tracerSection, "Light: lights per tracer", 4,
+            Afterglow = config.Bind(tracerSection, "Light: afterglow (ms)", 50f,
+                Menu.Advanced("Each lit place fades this long instead of going dark in the next picture, so the "
+                    + "light runs along smoothly. While tracer lights cast shadows, their number (section 2) also "
+                    + "limits how many places fade at once. 0: none.", new AcceptableValueRange<float>(0f, 300f)));
+            LightsPerTracer = config.Bind(tracerSection, "Light: lights per tracer", 6,
                 Menu.Advanced("Spread along the lit path. Fewer gives more frames per second, but the path looks "
                     + "spotty.", new AcceptableValueRange<int>(1, 8)));
             MostLitTracers = config.Bind(tracerSection, "Light: tracers with light at once", 6,
                 Menu.Advanced("The nearest ones.", new AcceptableValueRange<int>(1, 20)));
-            LightRange = config.Bind(tracerSection, "Light: only within (m)", 150f,
+            LightRange = config.Bind(tracerSection, "Light: only within (m)", 500f,
                 Menu.Advanced("Of the camera.", new AcceptableValueRange<float>(20f, 1000f)));
             RoundShape = config.Bind(tracerSection, "Round, natural shape", true,
-                Menu.Advanced("Look Laser only. A soft streak with a round front and a thin, fading tail. Off: the "
+                Menu.Advanced("Not for VanillaLike. A soft streak with a round front and a thin, fading tail. Off: the "
                     + "shape of the game, two flat sheets crossed, which look like a plus sign when the bullet "
                     + "flies at you."));
             SameForAllCalibers = config.Bind(tracerSection, "Same look for every caliber", true,
-                Menu.Advanced("Look Laser only. All tracers get the size, length and brightness of 5.56 M856A1, in "
-                    + "red or green. Colors given by other mods stay, only equally bright. Off: as in the game, "
-                    + "where slow rounds look bigger and some rounds are much brighter than others. The size needs "
-                    + "the round, natural shape."));
+                Menu.Advanced("Not for the look VanillaLike. All tracers get the size, length and brightness of "
+                    + "5.56 M856A1, in red or green. Colors given by other mods stay, only equally bright. Off: as "
+                    + "in the game, where slow rounds look bigger and some rounds are much brighter than others. "
+                    + "The size needs the round, natural shape."));
             RifleLaser = config.Bind(tracerSection, "Rifle tracers look like a laser", true,
-                Menu.Advanced("Look Laser only. Rifle rounds, those of machine guns and sniper rifles too, are a "
+                Menu.Advanced("Not for VanillaLike. Rifle rounds, those of machine guns and sniper rifles too, are a "
                     + "long, straight line. Pistol and shotgun rounds stay as they are. "
                     + "Needs the round, natural shape."));
-            LaserLength = config.Bind(tracerSection, "Laser: length (times)", 4f,
-                Menu.Advanced("Of the usual streak, which is about 4 to 5 m long.",
+            LaserLength = config.Bind(tracerSection, "Realistic: length (times)", 2.5f,
+                Menu.Advanced("For Cinematic too. Of the usual streak, which is about 4 to 5 m long. "
+                    + "With smooth flight it is never shorter than the way from one picture to the next. After a "
+                    + "bounce it is shorter, because the bullet is slower.",
                 new AcceptableValueRange<float>(1f, 10f)));
-            LaserThickness = config.Bind(tracerSection, "Laser: thickness (percent)", 100f,
-                Menu.Advanced("100: as thick as tracers are in the game.", new AcceptableValueRange<float>(10f, 200f)));
-            LaserBrightness = config.Bind(tracerSection, "Laser: brightness (times)", 1.5f,
-                Menu.Advanced("Of the solid line, without the glow set below. 1: the color of the game.",
+            LaserThickness = config.Bind(tracerSection, "Realistic: thickness (percent)", 100f,
+                Menu.Advanced("For Cinematic too. 100: as thick as tracers are in the game.",
+                new AcceptableValueRange<float>(10f, 200f)));
+            LaserBrightness = config.Bind(tracerSection, "Realistic: brightness (times)", 1.5f,
+                Menu.Advanced("For Cinematic too. Of the solid line, without the glow set below. "
+                    + "1: the color of the game.",
                 new AcceptableValueRange<float>(.2f, 6f)));
             BrighterGlow = config.Bind(tracerSection, "Brighter glow", true,
-                Menu.Advanced("Look Laser only. A hot core and a soft halo around the game's own streak."));
+                Menu.Advanced("Not for VanillaLike. A hot core and a soft halo around the game's own streak."));
             CoreBrightness = config.Bind(tracerSection, "Glow: core brightness", 3f,
                 Menu.Advanced("0: no core.", new AcceptableValueRange<float>(0f, 15f)));
             HaloStrength = config.Bind(tracerSection, "Glow: halo strength (percent)", 25f,

@@ -63,9 +63,33 @@ namespace DynamicLights
                 int tracerCount = list == null ? 0 : list.Count;
                 Layers.Clear();
 
-                if (tracerCount == 0 || !Plugin.On.Value || !Visuals.On.Value)
+                if (!Plugin.On.Value || !Visuals.On.Value)
                 {
-                    SwitchOffFrom(0);
+                    RemoveSpots();
+                    return;
+                }
+
+                TracerEnds.RemoveOld();
+
+                if (tracerCount == 0)
+                {
+                    if (TracerEnds.List.Count > 0)
+                    {
+                        // the bullet has landed, the rest of its streak still arrives
+                        _lastFrame = Time.frameCount;
+                        BuildLayers(__instance, list, 0);
+                        __instance.ClearMeshLater();
+                    }
+
+                    if (Spots.Count > 0 && Visuals.TracersGiveLight.Value)
+                    {
+                        PlaceLights(__instance, list, 0);
+                    }
+                    else
+                    {
+                        RemoveSpots();
+                    }
+
                     return;
                 }
 
@@ -83,10 +107,10 @@ namespace DynamicLights
                 }
                 else
                 {
-                    SwitchOffFrom(0);
+                    RemoveSpots();
                 }
 
-                if (Visuals.RoundShape.Value || Visuals.LikeTheGame)
+                if (Visuals.RoundShape.Value || Visuals.VanillaLike)
                 {
                     BuildLayers(__instance, list, tracerCount);
                 }
@@ -110,7 +134,7 @@ namespace DynamicLights
 
                 try
                 {
-                    SwitchOffFrom(0);
+                    RemoveSpots();
                 }
                 catch (Exception)
                 {
@@ -126,7 +150,6 @@ namespace DynamicLights
         {
             if (!_working)
             {
-                SwitchOffFrom(0);
                 Layers.Clear();
                 OwnTracers.Clear();
             }
@@ -137,17 +160,14 @@ namespace DynamicLights
         /// </summary>
         internal static void CheckIdle()
         {
-            if (Time.frameCount > _lastFrame + 2)
+            if (Time.frameCount > _lastFrame + 2 && Layers.Count > 0)
             {
-                if (_litCount > 0)
-                {
-                    SwitchOffFrom(0);
-                }
+                Layers.Clear();
+            }
 
-                if (Layers.Count > 0)
-                {
-                    Layers.Clear();
-                }
+            if (Time.frameCount > _lastLitFrame + 2 && (_litCount > 0 || Spots.Count > 0))
+            {
+                RemoveSpots();
             }
 
             // a while without tracers
@@ -173,8 +193,20 @@ namespace DynamicLights
 
             if (camera == null)
             {
-                SwitchOffFrom(0);
+                RemoveSpots();
                 return;
+            }
+
+            int frame = Time.frameCount;
+            _lastLitFrame = frame;
+
+            for (int index = Spots.Count - 1; index >= 0; index--)
+            {
+                if (Spots[index].FromGameList && Spots[index].Frame == frame)
+                {
+                    // second time in this picture
+                    Spots.RemoveAt(index);
+                }
             }
 
             var eye = camera.transform.position;
@@ -186,7 +218,7 @@ namespace DynamicLights
             {
                 var tracer = list[index];
                 var color = tracer.CurrentTracerColor;
-                bool sameLook = (Visuals.SameForAllCalibers.Value || Visuals.LikeTheGame)
+                bool sameLook = (Visuals.SameForAllCalibers.Value || Visuals.VanillaLike)
                     && IsBullet(tracer, index, game);
 
                 if (sameLook)
@@ -201,6 +233,7 @@ namespace DynamicLights
                     continue;
                 }
 
+                float flownFromGun = TracerKind.FlownFromGun(index, tracer.PositionShift);
                 bool grenade = tracer.BackCurrentTracerColor.a <= 0f;
                 float speed = tracer.Speed / Mathf.Max(1e-5f,
                     grenade ? game._grenadeSpeedModifier : game._speedModifier);
@@ -213,7 +246,17 @@ namespace DynamicLights
                     ? TracerSame.LightStrength(new System.Numerics.Vector3(color.r, color.g, color.b)) : 1f)
                 };
 
-                path.Length = grenade ? 1f : Mathf.Min(60f, Mathf.Max(Visuals.LitPathLength.Value, speed * deltaTime));
+                float flownInPicture = speed * deltaTime * TracerKind.TimeShareAt(index);
+                path.Length = grenade ? 1f : Mathf.Min(60f, Mathf.Max(Visuals.LitPathLength.Value, flownInPicture));
+                path.Length = Mathf.Min(path.Length, TracerKind.LongestStreakAt(index, flownFromGun));
+                path.Strength *= TracerKind.BrightnessAt(index, flownFromGun);
+
+                if (path.Strength <= .003f)
+                {
+                    // burnt out
+                    continue;
+                }
+
                 float nearestPoint = Mathf.Clamp(Vector3.Dot(path.Front - eye, path.Direction), 0f, path.Length);
                 path.Distance = (path.Front - path.Direction * nearestPoint - eye).magnitude;
 
@@ -229,9 +272,7 @@ namespace DynamicLights
                 Paths.Sort(ByDistance);
             }
 
-            int usedLights = 0;
             int litTracers = Math.Min(Paths.Count, Visuals.MostLitTracers.Value);
-            float reach = Visuals.LightReach.Value;
 
             for (int index = 0; index < litTracers; index++)
             {
@@ -244,33 +285,355 @@ namespace DynamicLights
                     path.Length = Mathf.Max(.2f, hit.distance);
                 }
 
-                int lightCount = Mathf.Clamp(Mathf.CeilToInt(path.Length / (reach * .3f)), 1,
-                    Visuals.LightsPerTracer.Value);
-                float step = path.Length / lightCount;
+                AddSpots(path, eye, frame, true);
+            }
 
-                // the closer together, the weaker each: the path stays as bright
-                float intensity = Visuals.LightBrightness.Value * path.Strength * Mathf.Clamp(step / (reach * .5f), .3f,
-                    1f);
+            ShowSpots(frame);
+        }
 
-                for (int lightOnPath = 0; lightOnPath < lightCount; lightOnPath++)
+        /// <summary>
+        /// One lamp on the path. It stays for a moment and fades, so that the eye sees the light run along and
+        /// not jump.
+        /// </summary>
+        private struct Spot
+        {
+            public Vector3 Position;
+            public Color Color;
+            public float Intensity;
+            public float Distance;
+
+            /// <summary>When it was first shown, below 0 before that.</summary>
+            public float StartTime;
+
+            /// <summary>Which of the fading ones are shown when there are too many.</summary>
+            public float Priority;
+
+            public int Frame;
+            public bool FromGameList;
+        }
+
+        private static readonly List<Spot> Spots = new List<Spot>();
+        private static readonly List<Spot> Fading = new List<Spot>();
+        private static int _lastLitFrame = -10;
+
+        // fading ones at once
+        private const int MostFading = 24;
+
+        private static readonly Comparison<Spot> ByPriority = (first, second) =>
+            second.Priority.CompareTo(first.Priority);
+
+        private static void AddSpots(Path path, Vector3 eye, int frame, bool fromGameList)
+        {
+            float reach = Visuals.LightReach.Value;
+            int lightCount = Mathf.Clamp(Mathf.CeilToInt(path.Length / (reach * .3f)), 1,
+                Visuals.LightsPerTracer.Value);
+            float step = path.Length / lightCount;
+            float tailLoss = Visuals.Afterglow.Value > 0f ? 0f : .5f;
+
+            // the closer together, the weaker each: the path stays as bright
+            float intensity = Visuals.LightBrightness.Value * path.Strength * Mathf.Clamp(step / (reach * .5f), .3f,
+                1f);
+
+            for (int lightOnPath = 0; lightOnPath < lightCount; lightOnPath++)
+            {
+                var position = path.Front - path.Direction * (step * (lightOnPath + .5f));
+                float share = KeepOffSurface(ref position, path.Direction);
+
+                for (int index = Spots.Count - 1; index >= 0; index--)
                 {
-                    var light = GetLight(usedLights++);
-                    var position = path.Front - path.Direction * (step * (lightOnPath + .5f));
-                    float share = KeepOffSurface(ref position, path.Direction);
-                    light.transform.position = position;
-                    light.color = path.Color;
-                    light.range = reach;
-                    light.intensity = intensity * (1f - .5f * lightOnPath / lightCount) * share;
-
-                    if (!light.enabled)
+                    if (Spots[index].Frame != frame && (Spots[index].Position - position).sqrMagnitude < .04f)
                     {
-                        light.enabled = true;
+                        // a tracer that stands still, in a paused replay, would add up
+                        Spots.RemoveAt(index);
                     }
                 }
+
+                Spots.Add(new Spot
+                {
+                    Position = position,
+                    Color = path.Color,
+                    Intensity = intensity * (1f - tailLoss * lightOnPath / lightCount) * share,
+                    Distance = (position - eye).magnitude,
+                    StartTime = -1f,
+                    Frame = frame,
+                    FromGameList = fromGameList
+                });
+            }
+        }
+
+        private static void ShowSpots(int frame)
+        {
+            float now = Time.time;
+            float holdTime = Visuals.Afterglow.Value * .001f;
+            int usedLights = 0;
+            Fading.Clear();
+
+            for (int index = 0; index < Spots.Count; index++)
+            {
+                var spot = Spots[index];
+
+                if (spot.StartTime < 0f)
+                {
+                    spot.StartTime = now;
+                    spot.Frame = frame;
+                    Spots[index] = spot;
+                }
+
+                if (spot.Frame == frame)
+                {
+                    ShowSpot(usedLights++, spot, 1f);
+                    continue;
+                }
+
+                float strengthLeft = holdTime <= 0f ? 0f : 1f - (now - spot.StartTime) / holdTime;
+
+                if (strengthLeft <= 0f)
+                {
+                    Spots.RemoveAt(index--);
+                    continue;
+                }
+
+                spot.Intensity *= strengthLeft * strengthLeft;
+                spot.Priority = spot.Intensity / Mathf.Max(3f, spot.Distance);
+                Fading.Add(spot);
+            }
+
+            // Those without shadows shine through walls. So a fading one is only shown while there are shadows
+            // left for it.
+            int freeLights = Plugin.TracerShadows.Value ? Math.Max(0, Plugin.MostTracerShadows.Value - usedLights)
+                : MostFading;
+
+            if (Fading.Count > freeLights)
+            {
+                Fading.Sort(ByPriority);
+            }
+
+            for (int index = 0; index < Fading.Count && index < freeLights; index++)
+            {
+                ShowSpot(usedLights++, Fading[index], 1f);
             }
 
             SwitchOffFrom(usedLights);
         }
+
+        private static void ShowSpot(int index, Spot spot, float share)
+        {
+            var light = GetLight(index);
+            light.transform.position = spot.Position;
+            light.color = spot.Color;
+            light.range = Visuals.LightReach.Value;
+            light.intensity = spot.Intensity * share;
+
+            if (!light.enabled)
+            {
+                light.enabled = true;
+            }
+        }
+
+        private static void RemoveSpots()
+        {
+            Spots.Clear();
+            SwitchOffFrom(0);
+        }
+
+        /// <summary>
+        /// The game leaves a bullet out of its list in the picture in which it hits. So the last stretch, up to
+        /// 15 m, and every shot over a short distance had no light and no streak. shot: has just hit.
+        /// </summary>
+        internal static void BulletLanded(EFT.Ballistics.Shot shot)
+        {
+            if (_errors >= 5 || !Plugin.On.Value || !Visuals.On.Value || !shot.IsForwardHit
+                || (!Visuals.TracersGiveLight.Value && !TracerEnds.Wanted))
+            {
+                return;
+            }
+
+            try
+            {
+                var parentShot = shot.Parent;
+
+                if (parentShot != null && parentShot.BulletState == EFT.Ballistics.Shot.EBulletState.FragmentationHit)
+                {
+                    return;
+                }
+
+                var round = shot.Ammo?.TryCast<EFT.InventoryLogic.Ammo>();
+
+                if (round == null || !round.Tracer)
+                {
+                    return;
+                }
+
+                string caliber = round.Template?.TryCast<EFT.InventoryLogic.AmmoTemplate>()?.Caliber;
+
+                if (TracerKind.KindOf(caliber) == TracerKind.Kind.Flare)
+                {
+                    return;
+                }
+
+                var game = _game;
+                float age = shot.GetTimeSinceShot;
+
+                if (game == null)
+                {
+                    game = UnityEngine.Object.FindObjectOfType<TracersLight>();
+
+                    if (game == null)
+                    {
+                        return;
+                    }
+
+                    _game = game;
+                }
+
+                if (age > game._maxFlyingTime)
+                {
+                    return;
+                }
+
+                var camera = Camera.main;
+
+                if (camera == null)
+                {
+                    return;
+                }
+
+                var eye = camera.transform.position;
+                var hit = shot.HitPoint;
+                var start = shot.StartPosition;
+                var direction = hit - start;
+
+                if (direction.sqrMagnitude < .04f)
+                {
+                    return;
+                }
+
+                var earlierPositions = shot.PositionHistory;
+                direction = direction.normalized;
+
+                if (earlierPositions != null)
+                {
+                    // where the last picture left it
+                    for (int index = earlierPositions.Count - 1; index >= 0; index--)
+                    {
+                        var earlierPosition = earlierPositions[index];
+
+                        if (Vector3.Dot(hit - earlierPosition, direction) > .1f)
+                        {
+                            start = earlierPosition;
+                            break;
+                        }
+                    }
+                }
+
+                direction = hit - start;
+                float length = direction.magnitude;
+
+                if (length < .1f)
+                {
+                    return;
+                }
+
+                direction /= length;
+
+                // A replayed hit has no earlier positions. Without this limit it would count as the whole way from
+                // the gun, and lights would flash up all along it.
+                float longestStretch = shot.InitialSpeed * Mathf.Min(Time.deltaTime, .1f) * 1.5f;
+                length = Mathf.Min(length, Mathf.Max(longestStretch, .5f));
+                float flownFromGun = TracerKind.FlownFromGunAtHit(shot);
+                float longestStreak = TracerKind.LongestStreakAtHit(shot, flownFromGun);
+                float burning = TracerKind.BrightnessAtHit(shot, flownFromGun);
+
+                if (burning <= .003f)
+                {
+                    // burnt out
+                    return;
+                }
+
+                var color = TracerColorOf(round);
+                var colorVector = new System.Numerics.Vector3(color.r, color.g, color.b);
+
+                if (!TracerSame.IsBulletColor(colorVector))
+                {
+                    return;
+                }
+
+                float shareOfFlight = age / Mathf.Max(.01f, game._maxFlyingTime);
+
+                if (TracerEnds.Wanted)
+                {
+                    var streakColor = color;
+                    streakColor.a *= game._colorAlphaCurve.Evaluate(shareOfFlight) * burning;
+                    TracerEnds.Add(new TracerEnds.End
+                    {
+                        Position = hit,
+                        Direction = direction,
+                        Color = streakColor,
+                        Size = game._sizeTimeCurve.Evaluate(shareOfFlight),
+                        Speed = shot.VelocityMagnitude,
+                        Flown = Mathf.Min((hit - shot.StartPosition).magnitude, longestStreak),
+                        Way = length,
+                        Rifle = TracerKind.KindOf(caliber) == TracerKind.Kind.Rifle,
+                        Bounced = parentShot != null && TracerKind.HasBounced(shot),
+                        TimeShare = 1f,
+                        FirstShown = -1f
+                    });
+                }
+
+                if (!Visuals.TracersGiveLight.Value)
+                {
+                    return;
+                }
+
+                bool sameLook = Visuals.SameForAllCalibers.Value || Visuals.VanillaLike;
+
+                if (sameLook)
+                {
+                    color = EvenColor(color);
+                }
+
+                float brightest = Mathf.Max(color.r, Mathf.Max(color.g, color.b));
+
+                if (brightest <= 0f)
+                {
+                    return;
+                }
+
+                length = Mathf.Min(length, longestStreak);
+                float nearestPoint = Mathf.Clamp(Vector3.Dot(hit - eye, direction), 0f, length);
+
+                if ((hit - direction * nearestPoint - eye).magnitude > Visuals.LightRange.Value || Spots.Count > 200)
+                {
+                    return;
+                }
+
+                float lightStrength = sameLook
+                    ? TracerSame.LightStrength(new System.Numerics.Vector3(color.r, color.g, color.b))
+                    : 1f;
+                lightStrength *= burning;
+                var path = new Path
+                {
+                    Front = hit,
+                    Direction = direction,
+                    Color = new Color(color.r / brightest, color.g / brightest, color.b / brightest),
+                    Length = Mathf.Min(length, 60f),
+                    Strength = Mathf.Clamp01(game._colorAlphaCurve.Evaluate(shareOfFlight)) * lightStrength
+                };
+
+                AddSpots(path, eye, Time.frameCount, false);
+                _lastLitFrame = Time.frameCount;
+            }
+            catch (Exception error)
+            {
+                if (++_errors <= 5)
+                {
+                    Plugin.Log.LogError($"Light of the last stretch: {error}");
+                }
+            }
+        }
+
+        private static Color TracerColorOf(EFT.InventoryLogic.Ammo round) =>
+            JsonType.TaxonomyColorExtension.ToColor(round.TracerColor);
 
         /// <summary>A bullet, not a flare or a splinter.</summary>
         private static bool IsBullet(TracersLight.TracerInfo tracer, int index, TracersLight game)
@@ -289,7 +652,8 @@ namespace DynamicLights
             return new Color(evened.X, evened.Y, evened.Z, color.a);
         }
 
-        private static int SolidLayers => _mask != 0 ? _mask : _mask = LayerMask.GetMask("HighPolyCollider", "Terrain");
+        internal static int SolidLayers => _mask != 0 ? _mask
+            : _mask = LayerMask.GetMask("HighPolyCollider", "Terrain");
 
         /// <summary>
         /// A light a few cm from what the bullet is about to hit makes a white spot that hides the sparks. It is
@@ -323,7 +687,7 @@ namespace DynamicLights
         /// </summary>
         internal static void RemoveLights()
         {
-            SwitchOffFrom(0);
+            RemoveSpots();
             Pool.Clear();
 
             if (_root != null)
@@ -436,6 +800,7 @@ namespace DynamicLights
         private static readonly List<TracerShape.Layer> Layers = new List<TracerShape.Layer>();
         private static TracersLight _game;
         private static bool _hooked;
+        private static bool _hideGameMesh;
         private static int _lastBeforePicture = -10;
 
         private struct OwnTracer
@@ -464,7 +829,7 @@ namespace DynamicLights
             float haloWidth = Visuals.HaloWidth.Value;
             _game = game;
             var camera = Camera.main;
-            bool likeTheGame = Visuals.LikeTheGame;
+            bool likeTheGame = Visuals.VanillaLike;
             bool sameLook = Visuals.SameForAllCalibers.Value && !likeTheGame;
 
             if (sameLook)
@@ -494,19 +859,42 @@ namespace DynamicLights
                     continue;
                 }
 
+                float flownFromGun = TracerKind.FlownFromGun(index, tracerPosition);
+                float longestStreak = TracerKind.LongestStreakAt(index, flownFromGun);
+                float burning = TracerKind.BrightnessAt(index, flownFromGun);
+
+                if (burning <= .003f)
+                {
+                    // burnt out
+                    continue;
+                }
+
                 float size = tracer.SizePercent;
                 float length = tracer.Speed;
                 float speedModifier = game._speedModifier;
                 float speed = length / Mathf.Max(1e-5f, speedModifier);
                 bool bullet = IsBullet(tracer, index, game);
+                bool bounced = bullet && TracerKind.HasBouncedAt(index);
+
+                if (bounced)
+                {
+                    // slower than before, and tumbling: a full streak would look like an arrow
+                    length *= LengthAfterBounce;
+                }
 
                 if (sameLook && bullet)
                 {
                     size = TracerSame.EvenWidth(size, speed);
-                    length = Mathf.Max(length, TracerSame.ReferenceSpeed * speedModifier);
+
+                    if (!bounced)
+                    {
+                        length = Mathf.Max(length, TracerSame.ReferenceSpeed * speedModifier);
+                    }
+
                     tracerColor = EvenColor(tracerColor);
                 }
 
+                tracerColor.a *= burning;
                 var position = new System.Numerics.Vector3(tracerPosition.x, tracerPosition.y, tracerPosition.z);
                 var direction = new System.Numerics.Vector3(tracerDirection.x, tracerDirection.y, tracerDirection.z);
                 var color = new System.Numerics.Vector4(tracerColor.r, tracerColor.g, tracerColor.b, tracerColor.a);
@@ -514,37 +902,28 @@ namespace DynamicLights
                 if (likeTheGame)
                 {
                     var backColor = tracer.BackCurrentTracerColor;
-                    drawnLength = length;
+                    backColor.a *= burning;
+                    drawnLength = Mathf.Min(length, longestStreak);
+
+                    if (bounced)
+                    {
+                        // not back through the place where it bounced
+                        TracerKind.KindAt(index, speed, tracerPosition, out float flownSinceBounce);
+                        drawnLength = Mathf.Min(drawnLength, Mathf.Max(flownSinceBounce, .2f));
+                    }
+
                     Layers.AddRange(TracerLayers.VanillaStreak(position, direction, color,
-                        new System.Numerics.Vector4(backColor.r, backColor.g, backColor.b, backColor.a), size, length));
+                        new System.Numerics.Vector4(backColor.r, backColor.g, backColor.b, backColor.a), size,
+                        drawnLength));
                 }
-                else if (bullet && Visuals.RifleLaser.Value
-                    && TracerKind.KindAt(index, speed, tracerPosition, out float flown) == TracerKind.Kind.Rifle)
+                else if (bullet)
                 {
-                    // not back into the gun
-                    float lineLength = Mathf.Min(length * Visuals.LaserLength.Value, Mathf.Max(flown, .2f));
-
-                    // your own shots: the end stays away from the eye, or it would fill the sight
-                    if (camera != null)
-                    {
-                        var fromCamera = tracerPosition - camera.transform.position;
-                        float distance = fromCamera.magnitude;
-                        float flyingAway = Mathf.InverseLerp(.9f, .99f,
-                            Vector3.Dot(fromCamera, tracerDirection) / Mathf.Max(.1f, distance));
-                        lineLength = Mathf.Lerp(lineLength, Mathf.Min(lineLength, Mathf.Max(distance * .5f, .2f)),
-                            flyingAway);
-                    }
-
-                    if (Physics.Raycast(tracerPosition - tracerDirection * .05f, -tracerDirection, out var hit,
-                        lineLength, SolidLayers, QueryTriggerInteraction.Ignore))
-                    {
-                        // not through a wall it bounced off
-                        lineLength = Mathf.Max(.2f, hit.distance);
-                    }
-
-                    drawnLength = lineLength;
-                    Layers.AddRange(TracerLayers.Laser(position, direction, color, size, lineLength, core, halo,
-                        haloWidth, Visuals.LaserThickness.Value * .01f, Visuals.LaserBrightness.Value));
+                    var kind = TracerKind.KindAt(index, speed, tracerPosition, out float flownDistance);
+                    bool rifleLine = Visuals.RifleLaser.Value && kind == TracerKind.Kind.Rifle;
+                    float way = speed * Mathf.Min(Time.deltaTime, .1f) * TracerKind.TimeShareAt(index);
+                    drawnLength = StreakLength(tracerPosition, tracerDirection, length, rifleLine, bounced, way,
+                        Mathf.Min(flownDistance, longestStreak), camera);
+                    AddStreak(position, direction, color, size, drawnLength, rifleLine);
                 }
                 else
                 {
@@ -558,7 +937,13 @@ namespace DynamicLights
                     OwnTracers.Add(new OwnTracer { FirstLayer = firstLayer, EndLayer = Layers.Count,
                         Length = drawnLength });
                 }
+
             }
+
+            AddEnds(game, sameLook, camera);
+
+            // all burnt out: what the game has drawn must go too
+            _hideGameMesh = tracerCount > 0 && Layers.Count == 0;
 
             // The camera moves after this. So the shape turns to it right before the picture is made, and here
             // only if that does not work.
@@ -582,14 +967,166 @@ namespace DynamicLights
             }
         }
 
+        /// <summary>The streak of a bullet, in the chosen look.</summary>
+        private static void AddStreak(System.Numerics.Vector3 position, System.Numerics.Vector3 direction,
+            System.Numerics.Vector4 color, float size, float length, bool rifleLine)
+        {
+            bool glow = Visuals.BrighterGlow.Value;
+            float core = glow ? Visuals.CoreBrightness.Value : 0f;
+            float halo = glow ? Visuals.HaloStrength.Value * .01f : 0f;
+            float haloWidth = Visuals.HaloWidth.Value;
+            float thickness = Visuals.LaserThickness.Value * .01f;
+            float brightness = Visuals.LaserBrightness.Value;
+
+            if (Visuals.Cinematic)
+            {
+                Layers.AddRange(TracerStreak.Layers(position, direction, color, size, length, core, halo, haloWidth,
+                    thickness, brightness, HollywoodGraphics.OwnBloom));
+            }
+            else if (rifleLine)
+            {
+                Layers.AddRange(TracerLayers.Laser(position, direction, color, size, length, core, halo, haloWidth,
+                    thickness, brightness));
+            }
+            else
+            {
+                Layers.AddRange(TracerLayers.PistolStreak(position, direction, color, size, length, core, halo,
+                    haloWidth));
+            }
+        }
+
+        // For the look Cinematic. Rifle rounds have a length of their own.
+        private const float PistolLengthTimes = 2f;
+
+        // A little more than the way of one picture, so that the soft ends overlap.
+        private const float Overlap = 1.2f;
+
+        // share of the usual streak
+        private const float LengthAfterBounce = .6f;
+
+        /// <summary>
+        /// usualLength: that of the game. way: how far the bullet has moved since the last picture. flownDistance:
+        /// since the gun or since the last bounce.
+        /// </summary>
+        private static float StreakLength(Vector3 position, Vector3 direction, float usualLength, bool rifleLine,
+            bool bounced, float way, float flownDistance, Camera camera)
+        {
+            float length = usualLength;
+
+            if (rifleLine)
+            {
+                length *= Visuals.LaserLength.Value;
+            }
+            else if (Visuals.Cinematic && !bounced)
+            {
+                length *= PistolLengthTimes;
+            }
+
+            if (Visuals.SmoothFlight.Value)
+            {
+                length = Mathf.Max(length, way * Overlap);
+            }
+
+            if (!rifleLine && !bounced && length <= usualLength)
+            {
+                return length;
+            }
+
+            float flyingAway = 0f;
+            float distance = 0f;
+
+            if (camera != null)
+            {
+                var fromCamera = position - camera.transform.position;
+                distance = fromCamera.magnitude;
+                flyingAway = Mathf.InverseLerp(.9f, .99f, Vector3.Dot(fromCamera, direction)
+                    / Mathf.Max(.1f, distance));
+            }
+
+            // Your own shots: the end stays away from the eye, or it would fill the sight. Not longer from behind
+            // either: then all the streaks of a burst join into one thin line.
+            float lengthFromBehind = Mathf.Min(length, distance * .5f);
+            length = Mathf.Lerp(length, Mathf.Max(lengthFromBehind, .2f), flyingAway);
+
+            // not back into the gun
+            length = Mathf.Min(length, Mathf.Max(flownDistance, .2f));
+
+            if (Physics.Raycast(position - direction * .05f, -direction, out var hit, length, SolidLayers,
+                QueryTriggerInteraction.Ignore))
+            {
+                // not through a wall it bounced off
+                length = Mathf.Max(.2f, hit.distance);
+            }
+
+            return length;
+        }
+
+        /// <summary>The streaks of bullets that have landed: the front stays, the end still comes after.</summary>
+        private static void AddEnds(TracersLight game, bool sameLook, Camera camera)
+        {
+            if (!TracerEnds.Wanted)
+            {
+                TracerEnds.List.Clear();
+                return;
+            }
+
+            for (int index = TracerEnds.List.Count - 1; index >= 0; index--)
+            {
+                var end = TracerEnds.List[index];
+
+                if (end.NotInFrame == Time.frameCount)
+                {
+                    continue;
+                }
+
+                var color = end.Color;
+                float size = end.Size;
+                float usualLength = end.Speed * game._speedModifier;
+
+                if (end.Bounced)
+                {
+                    usualLength *= LengthAfterBounce;
+                }
+
+                if (sameLook)
+                {
+                    size = TracerSame.EvenWidth(size, end.Speed);
+
+                    if (!end.Bounced)
+                    {
+                        usualLength = Mathf.Max(usualLength, TracerSame.ReferenceSpeed * game._speedModifier);
+                    }
+
+                    color = EvenColor(color);
+                }
+
+                float length = StreakLength(end.Position, end.Direction, usualLength,
+                    end.Rifle && Visuals.RifleLaser.Value, end.Bounced, end.Way, end.Flown, camera);
+                length -= TracerEnds.WayAfterHit(index);
+
+                if (length <= .1f)
+                {
+                    TracerEnds.List.RemoveAt(index);
+                    continue;
+                }
+
+                AddStreak(new System.Numerics.Vector3(end.Position.x, end.Position.y, end.Position.z),
+                    new System.Numerics.Vector3(end.Direction.x, end.Direction.y, end.Direction.z),
+                    new System.Numerics.Vector4(color.r, color.g, color.b, color.a), size, length,
+                    end.Rifle && Visuals.RifleLaser.Value);
+            }
+        }
+
         private static void BeforePicture()
         {
             _lastBeforePicture = Time.frameCount;
 
-            if (Layers.Count == 0 || _errors >= 5)
+            if ((Layers.Count == 0 && !_hideGameMesh) || _errors >= 5)
             {
                 return;
             }
+
+            _hideGameMesh = false;
 
             try
             {

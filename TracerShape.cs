@@ -11,9 +11,13 @@ namespace DynamicLights
     /// </summary>
     internal static class TracerShape
     {
-        internal const int PointsPerLayer = Rings * 3 + 6 + 6;
-        internal const int CornersPerLayer = ((Rings - 1) * 4 + 2 + 4 + 2) * 3;
+        // the round shape needs fewer: Rings * 3 + 12 points and Rings * 12 + 12 corners
+        internal const int PointsPerLayer = TracerStreak.PointsPerLayer;
+        internal const int CornersPerLayer = TracerStreak.CornersPerLayer;
+
+        // rows of points along the streak
         private const int Rings = 8;
+
         private const float Mid = .75f;
         private const float Half = .245f;
 
@@ -22,6 +26,9 @@ namespace DynamicLights
             public Vector3 Position;
             public Vector3 Direction;
             public Vector4 Color;
+
+            /// <summary>For the look Cinematic: half the width for each m of distance to the eye, at least.</summary>
+            public float LeastWidthPerMeter;
 
             /// <summary>
             /// The streak of the game texture (its lower half) in place of the dot, without the round ends.
@@ -45,6 +52,9 @@ namespace DynamicLights
 
             /// <summary>How little it gets thinner and weaker along the way, 0 to 1.</summary>
             public float Evenness;
+
+            /// <summary>Set: drawn by TracerStreak, which only uses this, Solid, Width and Length.</summary>
+            public TracerStreak.Outline Outline;
         }
 
         /// <summary>
@@ -54,6 +64,13 @@ namespace DynamicLights
         internal static void Add(in Layer layer, Vector3 eye, Vector3 up, Vector3[] positions,
             Vector2[] textureCoordinates, Vector4[] color, int[] triangles, ref int pointCount, ref int triangleCount)
         {
+            if (layer.Outline != null)
+            {
+                TracerStreak.Add(layer, eye, up, positions, textureCoordinates, color, triangles, ref pointCount,
+                    ref triangleCount);
+                return;
+            }
+
             var toEye = eye - layer.Position;
             float distance = toEye.Length();
 
@@ -104,9 +121,10 @@ namespace DynamicLights
                 float strength = (1f - part) * (1f - part) * (1f - layer.TailStrength)
                     + layer.TailStrength * (1f - part);
                 strength += (1f - part * part * part - strength) * layer.Evenness;
+                var center = layer.Position - layer.Direction * (layer.Length * part);
+
                 var rowColor = fullColor;
                 rowColor.W *= strength * (1f - endView * (1f - part));
-                var center = layer.Position - layer.Direction * (layer.Length * part);
                 float textureAlong = .5f;
 
                 // from the front the streak grows softly out of the dot

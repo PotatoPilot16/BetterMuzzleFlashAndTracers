@@ -107,7 +107,7 @@ namespace DynamicLights
                 {
                     var renderer = _partField.GetValue(entry) as Renderer;
 
-                    if (renderer == null || !IsNearLight(renderer))
+                    if (renderer == null || GunShadow.IsHidden(renderer) || !IsNearLight(renderer))
                     {
                         continue;
                     }

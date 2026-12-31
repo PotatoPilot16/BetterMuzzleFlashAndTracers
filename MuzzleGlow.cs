@@ -223,6 +223,7 @@ namespace DynamicLights
                         ScaledCurves.Remove(Key.Of(gunLight.ScaledCurve));
                     }
 
+                    GunShadow.Forget(gunLight.Source);
                     GunLights.RemoveAt(index);
                     continue;
                 }
@@ -266,6 +267,7 @@ namespace DynamicLights
                         ScaledCurves.Remove(Key.Of(gunLight.ScaledCurve));
                     }
 
+                    GunShadow.Forget(gunLight.Source);
                     GunLights.RemoveAt(index);
                     continue;
                 }
@@ -293,6 +295,82 @@ namespace DynamicLights
             {
                 SetShadows(NearGuns[index], index < mostShadows);
             }
+        }
+
+        private static bool _hooked;
+
+        internal static void Hook()
+        {
+            if (_hooked)
+            {
+                return;
+            }
+
+            _hooked = true;
+            Game.BeforePicture(KeepWallsDark);
+        }
+
+        // m, the earliest start of the shadows, with a wall right beside the muzzle
+        private const float StartNearWall = .15f;
+        private const float StartStep = .05f;
+
+        // the start is a cube around the light, and this is how far its corners reach
+        private const float CubeCorner = 1.75f;
+
+        /// <summary>
+        /// Right before every picture, when the guns are in place. Shadows start late enough to leave out the gun
+        /// itself. A wall that is closer than that would be left out too, and the light would shine into the next
+        /// room. So beside a wall they start just before it. Parts of the gun this close are always taken out.
+        /// </summary>
+        private static void KeepWallsDark()
+        {
+            if (Plugin.ActiveFlashKind != FlashLight.WithShadows)
+            {
+                return;
+            }
+
+            float usualStart = Plugin.FlashShadowStart.Value;
+
+            try
+            {
+                foreach (GunLight gunLight in NearGuns)
+                {
+                    if (!gunLight.HasShadows || gunLight.Lamp == null || !gunLight.Lamp.isActiveAndEnabled)
+                    {
+                        continue;
+                    }
+
+                    float start = StartBeforeWall(gunLight.Lamp.transform.position, usualStart);
+
+                    if (gunLight.Lamp.intensity > .01f)
+                    {
+                        GunShadow.Hide(gunLight.Source, gunLight.Lamp.transform.position, usualStart);
+                    }
+
+                    if (gunLight.Lamp.shadowNearPlane != start)
+                    {
+                        gunLight.Lamp.shadowNearPlane = start;
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                Failed(error);
+            }
+        }
+
+        /// <summary>The latest start of the shadows at which no wall is left out.</summary>
+        private static float StartBeforeWall(Vector3 position, float usualStart)
+        {
+            float start = usualStart;
+
+            while (start > StartNearWall && Physics.CheckSphere(position, start * CubeCorner, TracerGlow.SolidLayers,
+                QueryTriggerInteraction.Ignore))
+            {
+                start -= StartStep;
+            }
+
+            return Mathf.Max(start, Mathf.Min(usualStart, StartNearWall));
         }
 
         /// <summary>Every frame: does a gun fire further away than the game draws shadows?</summary>

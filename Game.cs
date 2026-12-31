@@ -59,11 +59,20 @@ namespace DynamicLights
         internal static List<TracersLight.TracerInfo> Tracers(
             this TracersLight tracersLight) => TracerList(tracersLight);
 
+        private static readonly AccessTools.FieldRef<TracersLight, bool> ClearMesh =
+            AccessTools.FieldRefAccess<TracersLight, bool>("_isMeshShouldBeCleared");
+
+        /// <summary>The game empties its drawing in the next picture without tracers.</summary>
+        internal static void ClearMeshLater(this TracersLight tracersLight) => ClearMesh(tracersLight) = true;
+
         internal static void BeforePicture(Action what) =>
             Application.onBeforeRender += new UnityEngine.Events.UnityAction(what);
 #else
         internal static Il2CppSystem.Collections.Generic.List<TracersLight.TracerInfo> Tracers(
             this TracersLight tracersLight) => tracersLight.TracerInfos;
+
+        internal static void ClearMeshLater(this TracersLight tracersLight) =>
+            tracersLight._isMeshShouldBeCleared = true;
 
         internal static void BeforePicture(Action what) =>
             Application.add_onBeforeRender(DelegateSupport.ConvertDelegate<UnityEngine.Events.UnityAction>(what));

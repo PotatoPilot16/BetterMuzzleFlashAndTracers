@@ -1,13 +1,20 @@
 # Better Muzzle Flash & Tracers
 
-Tracer rounds light up what they fly past, and the light of muzzle flashes no longer shines through walls. Client mod for SPT 5.0.1, and in a download of its own for SPT 4.1.6 and 4.1.7. Only the picture changes, not the bullets, the bots or your profile.
+Tracer rounds emit physical light that casts shadows and muzzle flash casts shadows on physical objects including yourself. Client-side mod for SPT 4.1.6, 4.1.7, & 5.0.1. This mod is purely cosmetic and does not change any ballistic properties of the game.
+
+![Tracer emitting light and shadows](https://raw.githubusercontent.com/PotatoPilot16/BetterMuzzleFlashAndTracers/main/red-tracer-light.png)
+
+![Muzzle flash casting shadows](https://raw.githubusercontent.com/PotatoPilot16/BetterMuzzleFlashAndTracers/main/muzzle-flash-shadow.png)
+
+https://youtu.be/9MX_IhlH6MM - Video Showcase
 
 ## What it does
 
-- **Muzzle flashes:** the light of a shot is blocked by walls and people, up to 100 m away (up to 250 m if you like). As bright and as wide as in the game.
-- **Tracers:** they light up their surroundings and glow brighter, and people and things throw shadows in their light. Pistol rounds are a round, soft streak, rifle rounds a long, solid line like a laser. They come in red or green, equally bright for every caliber. Prefer the tracers of the game? Set "Tracers: look" to LikeTheGame: same size and colors as in the game, only smooth and round instead of the plus sign you see from the front.
+- **Muzzle flashes:** the light from your gunshot is now blocked by walls and people, up to 100 m away (up to 250 m if you like). Luminosity remains unchanged.
+- **Tracers:** they light up their surroundings and glow brighter and cast dynamic shadows as they fly past physical space. Pistol rounds are a round, soft streak, rifle rounds a long, solid line. They leave the gun with a faint glow and grow to full brightness over the first 6 to 10 m, a little different for every tracer (you can change that). After a bounce the streak is short and they flicker a little, and after 2 seconds of flight they sputter and burn out. They fly smoothly, without gaps between two pictures, right up to what they hit. They come in red or green, equally bright for every caliber. Prefer the tracers of the game? Set "Tracers: look" to VanillaLike: same size and colors as in the game, only smooth and round instead of the "plus sign" you see from the front. Set it to Cinematic for more red or green and less white.
 - **Tracers that hit something:** a short flash and burning sparks in the color of the tracer. Or the bullet buries itself and burns off in the hole. Both light up their surroundings. The sparks look like those of the game on metal. You can switch this off, or make it rarer in the advanced settings.
 - **Bullets on steel:** now and then, any bullet that hits metal throws a short, weak flash of light. The very bright flash of the game on metal is replaced by a small glow, so that you can see the sparks.
+- **Tracer showcase:** set a key in section 8 of the F12 menu and press it in a raid. It shows all three looks in turn from the side, away from you, towards you, in full auto and in slow motion, without firing a gun. Only pictures: nobody is hurt.
 
 Each part can be switched off on its own.
 
@@ -39,7 +46,9 @@ Delete the folder `BepInEx/plugins/BetterMuzzleFlashAndTracers`. The settings ar
 ## Good to know
 
 - **It costs frames per second** only while guns fire and tracers fly.
-- **TraceSix (ray tracing):** made to work together, and tested together on SPT 4.1.6, 4.1.7 and 5.0.1. While its ray tracing is on, walls and people would let the light of flashes and tracers through, so this mod gives what is around the light its normal shadow back for as long as it shines.
+- **TraceSix by matsix compatibility:** tested together on SPT 4.1.6, 4.1.7 and 5.0.1. While its ray tracing is on, walls and people would let the light of flashes and tracers through, so this mod gives what is around the light its normal shadow back for as long as it shines.
+- **Hollywood FX by Janky compatibility:** tested together on SPT 4.1.6, 4.1.7 and 5.0.1. Its muzzle effects bring their own muzzle flash light. "Hollywood FX: muzzle flash light" in the F12 menu decides whether the light of this mod is used (ThisMod, the default) or that one (HollywoodFX). The flames, sparks and smoke of Hollywood FX stay either way. To see its impact effects where tracers hit, switch off "Tracers: sparks where they hit".
+- **Hollywood Graphics by Janky compatibility:** tested together on SPT 4.1.6 and 4.1.7. It changes the bloom of the whole picture, so the tracer look Cinematic would lose its strong glow. This mod paints that glow itself then. "Hollywood Graphics: glow of Cinematic (percent)" in the F12 menu sets how strong.
 - **Mods that change tracer colors:** made to keep their colors, only equally bright. Not tested yet.
 - **Network:** none. The mod only writes its settings file and lines in the BepInEx log.
 - **AI:** the code was written by Claude (Anthropic), an AI coding agent. PotatoPilot16 designed the mod and tested it in the game.
@@ -78,9 +87,14 @@ The zips on the release page are built from exactly this code. Nothing is minifi
 | `Notice.cs` | The short line of text on the screen when you press a key you set |
 | `Game.cs` | The few places where SPT 4.1 and 5.0 need different code |
 | `MuzzleGlow.cs` | The light of muzzle flashes |
+| `GunShadow.cs` | No shadow of the muzzle brake and other close parts in the flash |
 | `Reach.cs` | Shadows for shots further away than the game draws them |
 | `TracerGlow.cs` | The light of tracers, and drawing them |
-| `TracerShape.cs` | The shape of a tracer: only math |
+| `TracerShape.cs` | The round shape of a tracer and that of the game: only math |
+| `TracerStreak.cs` | The shape of the look Cinematic: only math |
+| `TracerIgnition.cs` | How a tracer grows to full brightness after the muzzle: only math |
+| `TracerBurnout.cs` | The flicker after a bounce and how a tracer goes out: only math |
+| `TracerEnds.cs` | Lets the streak arrive when the bullet has already landed |
 | `TracerSame.cs` | Same size and brightness for every caliber: only math |
 | `TracerKind.cs` | Which kind of round a tracer is |
 | `Shadows.cs` | Shadows in the light of tracers |
@@ -89,6 +103,10 @@ The zips on the release page are built from exactly this code. Nothing is minifi
 | `GameSparks.cs` | The game's own sparks, in the color of the tracer |
 | `MetalLight.cs` | The white flash of the game on metal |
 | `Others.cs` | Checks whether TraceSix is installed |
+| `HollywoodFx.cs` | Only with Hollywood FX: whose muzzle flash light is used |
+| `HollywoodGraphics.cs` | Only with Hollywood Graphics: paints the glow of the look Cinematic |
+| `OldSettings.cs` | Carries settings of older versions over to the new names |
+| `TracerShowcase.cs` | The tracer showcase: test rounds without a gun |
 | `Walls.cs`, `Bodies.cs`, `LampShare.cs` | Only with TraceSix and its ray tracing: walls and people stop the light |
 
 Methods that the mod attaches to the game have parameters such as `__instance` and `__0`. Harmony, the library that attaches them, requires these names.
